@@ -201,7 +201,7 @@ func main() {
 	// Create telemetry processor
 	processor := telemetry.NewProcessor(parser, hub, cfg.TelemetryUpdateHz, logger, trackStore)
 	processor.PitwallManager().SetRecorder(recorder)
-	processor.SetRaceSummarySaveCallback(func(sessionUID uint64, counts telemetry.RaceSummaryCounts, timeline []dto.RaceControlNotification, state *dto.PitwallState, detail *dto.RaceDetailInput) error {
+	processor.SetRaceSummaryWriter(func(sessionUID uint64, counts telemetry.RaceSummaryCounts, timeline []dto.RaceControlNotification, state *dto.PitwallState, detail *dto.RaceDetailInput) func() error {
 		currentCfg := runtimeCfg.Get()
 		mode := rtconfig.NormalizeDataStorageMode(currentCfg.DataStorageMode)
 
@@ -224,19 +224,21 @@ func main() {
 		if mode == rtconfig.DataStorageModeSummary || mode == rtconfig.DataStorageModeAdvanced {
 			summary.Replay = convertReplayTimeline(processor.GetReplayTimeline(sessionUID))
 		}
-		_, err := raceStorage.Save(summary)
-		if err != nil {
-			return err
-		}
+		return func() error {
+			_, err := raceStorage.Save(summary)
+			if err != nil {
+				return err
+			}
 
-		// Broadcast result (without replay/incident data) to connected clients
-		broadcast := stripPrivateCapture(summary)
-		broadcast.Replay = nil
-		broadcast.Incidents = nil
-		if msg, err := json.Marshal(dto.WSResponse{Type: dto.MessageTypeRaceResult, Data: broadcast}); err == nil {
-			hub.Broadcast(msg)
+			// Broadcast result (without replay/incident data) to connected clients
+			broadcast := stripPrivateCapture(summary)
+			broadcast.Replay = nil
+			broadcast.Incidents = nil
+			if msg, err := json.Marshal(dto.WSResponse{Type: dto.MessageTypeRaceResult, Data: broadcast}); err == nil {
+				hub.Broadcast(msg)
+			}
+			return nil
 		}
-		return nil
 	})
 	processor.SetRaceSummaryRecording(savedCfg.RaceSummaryRecording)
 	processor.SetReplayRecording(storageMode == rtconfig.DataStorageModeSummary || storageMode == rtconfig.DataStorageModeAdvanced)
@@ -566,7 +568,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Cache-Control", "no-store")
 
-		if err := raceStorage.StreamReplayNDJSON(id, w); err != nil {
+		if err := raceStorage.StreamReplayNDJSONContext(r.Context(), id, w); err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, races.ErrUnsafeID) {
 				http.Error(w, "race summary not found", http.StatusNotFound)
 				return
@@ -589,7 +591,7 @@ func main() {
 
 		switch r.Method {
 		case http.MethodGet:
-			summary, err := raceStorage.Load(id)
+			summary, err := raceStorage.LoadSummary(id)
 			if err != nil {
 				if errors.Is(err, os.ErrNotExist) {
 					http.Error(w, "race summary not found", http.StatusNotFound)
@@ -764,6 +766,7 @@ func main() {
 
 	// Graceful shutdown
 	cancel()
+	<-processor.Done()
 	forwarder.Close()
 	if packetLogger != nil {
 		packetLogger.Close()

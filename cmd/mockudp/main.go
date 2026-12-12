@@ -2,10 +2,10 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"embed"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,7 +28,7 @@ import (
 //go:embed all:recordings
 var embeddedRecordings embed.FS
 
-// Simulates F1 25 UDP telemetry for testing
+// Simulates F1 25 and F1 26 UDP telemetry for testing
 
 const (
 	PacketIDMotion        = 0
@@ -83,7 +83,21 @@ func main() {
 	loopFlag := flag.Bool("loop", false, "Loop replay continuously")
 	record := flag.String("record", "", "Record simulation to raw.bin file")
 	format := flag.Int("format", 2025, "UDP packet format: 2025 (F1 25) or 2026 (Season Pack)")
+	clean := flag.Bool("cleanup", false, "Preview standalone recordings up to 30 MiB (never packet captures)")
+	confirm := flag.Bool("confirm-cleanup", false, "With -cleanup only, remove the listed standalone recordings")
 	flag.Parse()
+	if *confirm && !*clean {
+		log.Fatal("-confirm-cleanup requires -cleanup")
+	}
+	if *clean {
+		if *record != "" || *replay != "" {
+			log.Fatal("-cleanup cannot be combined with -record or -replay")
+		}
+		if err := cleanupStandalone([]string{"recordings", filepath.Join("cmd", "mockudp", "recordings")}, *confirm, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	switch *format {
 	case 2025, 2026:
@@ -100,13 +114,13 @@ func main() {
 
 	// Direct replay mode (no menu)
 	if *replay != "" {
-		data, err := os.ReadFile(*replay)
-		if err != nil {
-			log.Fatalf("Failed to read %s: %v", *replay, err)
-		}
+		rec := recordingEntry{name: filepath.Base(*replay), path: *replay}
 		ctx, cancel := interruptContext()
-		runReplayFromBytes(ctx, conn, filepath.Base(*replay), data, *speed, *loopFlag)
+		err := runReplay(ctx, conn, rec, *speed, *loopFlag)
 		cancel()
+		if err != nil {
+			log.Fatalf("Failed to replay %s: %v", *replay, err)
+		}
 		return
 	}
 
@@ -126,7 +140,7 @@ func runInteractiveMenu(conn net.Conn, addr string, hz, laps int, speed float64,
 
 	for {
 		// Collect available recordings
-		recordings, cleanup := listRecordings()
+		recordings := listRecordings()
 		pageItems, currentPage, totalPages := paginateRecordings(recordings, page, recordingPageSize)
 		page = currentPage
 
@@ -150,9 +164,6 @@ func runInteractiveMenu(conn net.Conn, addr string, hz, laps int, speed float64,
 		fmt.Printf("  L. Loop  (current: %v)\n", loop)
 		fmt.Println("  0. Exit")
 
-		if cleanup.deletedCount > 0 {
-			fmt.Printf("Cleaned %d recordings under 30MB (%.1f MB freed)\n", cleanup.deletedCount, float64(cleanup.deletedBytes)/(1024*1024))
-		}
 		if totalPages > 1 {
 			fmt.Printf("Page %d/%d | showing %d recordings on this page\n", currentPage+1, totalPages, len(pageItems))
 			if currentPage+1 < totalPages {
@@ -227,16 +238,12 @@ func runInteractiveMenu(conn net.Conn, addr string, hz, laps int, speed float64,
 		}
 
 		rec := pageItems[idx-2]
-		fmt.Printf("Loading replay: %s\n", rec.name)
-		data, err := rec.loadData()
-		if err != nil {
-			fmt.Printf("Failed to load %s: %v\n", rec.name, err)
-			continue
-		}
-		fmt.Printf("Replaying: %s (%.1f MB) at %.1fx (Ctrl+C to stop)\n", rec.name, float64(rec.size)/(1024*1024), speed)
 		ctx, cancel := interruptContext()
-		runReplayFromBytes(ctx, conn, rec.name, data, speed, loop)
+		err := runReplay(ctx, conn, rec, speed, loop)
 		cancel()
+		if err != nil {
+			fmt.Printf("Failed to replay %s: %v\n", rec.name, err)
+		}
 	}
 }
 
@@ -248,43 +255,60 @@ type recordingEntry struct {
 	paths        []string // 여러 raw.bin을 순서대로 이어붙여 재생 (test-sets 시나리오 병합용)
 }
 
-const minRecordingSize = 30 * 1024 * 1024 // 30 MB
+const smallRecordingLimit = 30 * 1024 * 1024
 
-type cleanupSummary struct {
-	deletedCount int
-	deletedBytes int64
-}
-
-func (r recordingEntry) loadData() ([]byte, error) {
-	if len(r.paths) > 0 {
-		// size 합계로 미리 할당해 재할당을 피한다.
-		buf := make([]byte, 0, r.size)
-		for _, p := range r.paths {
-			b, err := os.ReadFile(p)
-			if err != nil {
-				return nil, fmt.Errorf("read %s: %w", p, err)
-			}
-			buf = append(buf, b...)
+// Open every part before sending the first byte. The source log may still
+// be growing; each pass is limited to the sizes that existed at open time.
+func (r recordingEntry) open() (io.ReadCloser, error) {
+	if len(r.paths) == 0 && r.path == "" {
+		if r.embeddedPath != "" {
+			return embeddedRecordings.Open(r.embeddedPath)
 		}
-		return buf, nil
+		return nil, fmt.Errorf("recording %q has no readable source", r.name)
 	}
-	if r.path != "" {
-		return os.ReadFile(r.path)
+	paths := r.paths
+	if len(paths) == 0 {
+		paths = []string{r.path}
 	}
-	if r.embeddedPath != "" {
-		return embeddedRecordings.ReadFile(r.embeddedPath)
+	stream := &recordingStream{}
+	readers := make([]io.Reader, 0, len(paths))
+	for _, name := range paths {
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, errors.Join(err, stream.Close())
+		}
+		stream.files = append(stream.files, f)
+		info, err := f.Stat()
+		if err != nil {
+			return nil, errors.Join(err, stream.Close())
+		}
+		if !info.Mode().IsRegular() {
+			return nil, errors.Join(fmt.Errorf("not a recording: %s", name), stream.Close())
+		}
+		readers = append(readers, io.LimitReader(f, info.Size()))
 	}
-	return nil, fmt.Errorf("recording %q has no readable source", r.name)
+	stream.Reader = io.MultiReader(readers...)
+	return stream, nil
 }
 
-func listRecordings() ([]recordingEntry, cleanupSummary) {
+type recordingStream struct {
+	io.Reader
+	files []*os.File
+}
+
+func (s *recordingStream) Close() error {
+	var err error
+	for _, file := range s.files {
+		err = errors.Join(err, file.Close())
+	}
+	s.files = nil
+	return err
+}
+
+// Listing is read-only. A tiny capture can be the only copy of SEND.
+func listRecordings() []recordingEntry {
 	var entries []recordingEntry
 	seen := make(map[string]struct{})
-	cleanup := cleanupSmallRecordings(
-		[]string{"recordings", filepath.Join("cmd", "mockudp", "recordings")},
-		[]string{"data/packets", "../data/packets"},
-		minRecordingSize,
-	)
 
 	for _, root := range []string{"recordings", filepath.Join("cmd", "mockudp", "recordings")} {
 		entries = append(entries, collectDiskRecordings(root, seen)...)
@@ -295,7 +319,7 @@ func listRecordings() ([]recordingEntry, cleanupSummary) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() <= minRecordingSize {
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return nil
 		}
 		name := strings.TrimPrefix(path, "recordings/")
@@ -323,7 +347,7 @@ func listRecordings() ([]recordingEntry, cleanupSummary) {
 			}
 			rawPath := filepath.Join(base, d.Name(), "raw.bin")
 			info, err := os.Stat(rawPath)
-			if err != nil || info.Size() <= minRecordingSize {
+			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 				continue
 			}
 			name := d.Name()
@@ -340,7 +364,6 @@ func listRecordings() ([]recordingEntry, cleanupSummary) {
 	}
 
 	// test-sets/ 큐레이션 시나리오 (각 시나리오의 캡처들을 병합한 단일 항목).
-	// cleanupSmallRecordings 루트에는 test-sets를 넣지 않으므로 tail이 삭제되지 않는다.
 	entries = append(entries, collectTestSetScenarios([]string{"test-sets", "../test-sets", "../../test-sets"}, seen)...)
 
 	sort.Slice(entries, func(i, j int) bool {
@@ -349,7 +372,7 @@ func listRecordings() ([]recordingEntry, cleanupSummary) {
 		}
 		return entries[i].size > entries[j].size
 	})
-	return entries, cleanup
+	return entries
 }
 
 // collectTestSetScenarios surfaces the curated test-sets/ captures as merged replay entries.
@@ -416,7 +439,7 @@ func collectDiskRecordings(root string, seen map[string]struct{}) []recordingEnt
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || info.Size() <= minRecordingSize {
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return nil
 		}
 		rel, err := filepath.Rel(root, path)
@@ -438,58 +461,48 @@ func collectDiskRecordings(root string, seen map[string]struct{}) []recordingEnt
 	return entries
 }
 
-func cleanupSmallRecordings(recordingRoots, packetRoots []string, maxSize int64) cleanupSummary {
-	var summary cleanupSummary
-	seenPaths := make(map[string]struct{})
-
-	removeFile := func(path string, size int64) {
-		resolved, err := filepath.Abs(path)
-		if err == nil {
-			if _, ok := seenPaths[resolved]; ok {
-				return
-			}
-			seenPaths[resolved] = struct{}{}
-		}
-		if err := os.Remove(path); err == nil {
-			summary.deletedCount++
-			summary.deletedBytes += size
-		}
-	}
-
-	for _, root := range recordingRoots {
-		filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(path), ".bin") {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil || info.Size() > maxSize {
-				return nil
-			}
-			removeFile(path, info.Size())
-			return nil
-		})
-	}
-
-	for _, base := range packetRoots {
-		dirs, err := os.ReadDir(base)
-		if err != nil {
+// Only top-level standalone recordings are eligible. Preserve capture trees,
+// their tails, symlinks, embedded assets and raw.bin regardless of size.
+func cleanupStandalone(roots []string, confirm bool, out io.Writer) error {
+	for _, root := range roots {
+		info, err := os.Lstat(root)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		for _, d := range dirs {
-			if !d.IsDir() {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if !strings.EqualFold(filepath.Ext(e.Name()), ".bin") || strings.EqualFold(e.Name(), "raw.bin") {
 				continue
 			}
-			rawPath := filepath.Join(base, d.Name(), "raw.bin")
-			info, err := os.Stat(rawPath)
-			if err != nil || info.Size() > maxSize {
+			stat, err := e.Info()
+			if err != nil {
+				return err
+			}
+			if !stat.Mode().IsRegular() || stat.Size() > smallRecordingLimit {
 				continue
 			}
-			removeFile(rawPath, info.Size())
-			_ = os.Remove(filepath.Dir(rawPath))
+			name := filepath.Join(root, e.Name())
+			fmt.Fprintf(out, "%q (%d bytes)\n", name, stat.Size())
+			if confirm {
+				if err := os.Remove(name); err != nil {
+					return err
+				}
+			}
 		}
 	}
-
-	return summary
+	if !confirm {
+		fmt.Fprintln(out, "Preview only. Use -cleanup -confirm-cleanup to remove these recordings.")
+	}
+	return nil
 }
 
 func paginateRecordings(entries []recordingEntry, page, pageSize int) ([]recordingEntry, int, int) {
@@ -544,29 +557,42 @@ func isPlausibleSessionTime(t float32) bool {
 	return !math.IsNaN(f) && !math.IsInf(f, 0) && f >= 0 && f < 100000
 }
 
-// scan은 길이 프리픽스 스트림을 1회 통과하며 sessionTime span과 (첫 Session 패킷의)
-// 세션 타입/트랙을 누적한다. payload는 io.Seeker면 Seek로, 아니면 discard-copy로 건너뛴다.
+// A packet is valid until the next call. Both preview and playback consume it
+// synchronously. Buffered reads avoid seeking the file for every short packet.
+type recordingPackets struct {
+	reader *bufio.Reader
+	buf    [65535]byte
+}
+
+func newRecordingPackets(r io.Reader) *recordingPackets {
+	return &recordingPackets{reader: bufio.NewReaderSize(r, 128<<10)}
+}
+
+func (p *recordingPackets) next() ([]byte, error) {
+	if _, err := io.ReadFull(p.reader, p.buf[:4]); err != nil {
+		return nil, err
+	}
+	n := binary.LittleEndian.Uint32(p.buf[:4])
+	if n == 0 || n > uint32(len(p.buf)) {
+		return nil, fmt.Errorf("invalid packet length: %d", n)
+	}
+	if _, err := io.ReadFull(p.reader, p.buf[:n]); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, fmt.Errorf("read packet: %w", err)
+	}
+	return p.buf[:n], nil
+}
+
 func (a *metaAccum) scan(r io.Reader) {
-	seeker, canSeek := r.(io.Seeker)
-	var (
-		lenBuf [4]byte
-		head   [42]byte // sessionTime@15:19, Session 필드@32..41 커버
-	)
+	packetsIn := newRecordingPackets(r)
 	for {
-		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		head, err := packetsIn.next()
+		if err != nil {
 			break
 		}
-		pktLen := binary.LittleEndian.Uint32(lenBuf[:])
-		if pktLen == 0 || pktLen > 65535 {
-			break
-		}
-		n := int(pktLen)
-		if n > len(head) {
-			n = len(head)
-		}
-		if _, err := io.ReadFull(r, head[:n]); err != nil {
-			break
-		}
+		n := len(head)
 		// sessionTime(float32 LE @15) — 모든 패킷 헤더에 존재.
 		if n >= 19 {
 			t := math.Float32frombits(binary.LittleEndian.Uint32(head[15:19]))
@@ -589,15 +615,6 @@ func (a *metaAccum) scan(r io.Reader) {
 				a.trackName = name
 			}
 			a.haveType = true
-		}
-		if rest := int64(pktLen) - int64(n); rest > 0 {
-			if canSeek {
-				if _, err := seeker.Seek(rest, io.SeekCurrent); err != nil {
-					break
-				}
-			} else if _, err := io.CopyN(io.Discard, r, rest); err != nil {
-				break
-			}
 		}
 	}
 }
@@ -656,33 +673,12 @@ func (r recordingEntry) metaKey() string {
 }
 
 func (r recordingEntry) computeMeta() recordingMeta {
-	var a metaAccum
-	switch {
-	case len(r.paths) > 0:
-		for _, p := range r.paths {
-			f, err := os.Open(p)
-			if err != nil {
-				continue
-			}
-			a.scan(f)
-			f.Close()
-		}
-	case r.path != "":
-		f, err := os.Open(r.path)
-		if err != nil {
-			return recordingMeta{}
-		}
-		defer f.Close()
-		a.scan(f)
-	case r.embeddedPath != "":
-		f, err := embeddedRecordings.Open(r.embeddedPath)
-		if err != nil {
-			return recordingMeta{}
-		}
-		defer f.Close()
-		a.scan(f)
+	source, err := r.open()
+	if err != nil {
+		return recordingMeta{}
 	}
-	return a.result()
+	defer source.Close()
+	return scanRecordingMeta(source)
 }
 
 // formatDuration은 캡처 길이를 mm:ss(1시간 이상은 h:mm:ss), 미상은 "--:--"로 표기한다.
@@ -772,7 +768,7 @@ func runSimulation(ctx context.Context, conn net.Conn, laps, hz int) {
 	if laps <= 0 {
 		laps = 3
 	}
-	fmt.Printf("Sending mock F1 25 telemetry at %d Hz\n", hz)
+	fmt.Printf("Sending mock F1 %02d telemetry at %d Hz (%d cars)\n", simFormat%100, hz, simNumCars())
 
 	sim := NewSimulator(laps, hz)
 	ticker := time.NewTicker(time.Second / time.Duration(hz))
@@ -905,39 +901,45 @@ func send(conn net.Conn, pkt []byte) {
 	}
 }
 
-// runReplayFromBytes replays length-prefixed packets from an in-memory byte slice.
-func runReplayFromBytes(ctx context.Context, conn net.Conn, name string, data []byte, speedMul float64, loop bool) {
-	if speedMul <= 0 {
-		speedMul = 1.0
+func runReplay(ctx context.Context, conn io.Writer, rec recordingEntry, speedMul float64, loop bool) error {
+	if !(speedMul > 0) || math.IsInf(speedMul, 0) {
+		speedMul = 1
 	}
-	for {
-		fmt.Printf("Replaying %s (%.1f MB) at %.1fx speed\n", name, float64(len(data))/(1024*1024), speedMul)
-		if err := replayFromReader(ctx, conn, bytes.NewReader(data), speedMul); err != nil {
-			if ctx.Err() != nil {
-				fmt.Println("\nReplay interrupted.")
-				return
-			}
-			log.Printf("Replay error: %v", err)
-			return
+	for ctx.Err() == nil {
+		source, err := rec.open()
+		if err != nil {
+			return err
 		}
-		if !loop {
-			return
-		}
+		fmt.Printf("Replaying %s at %.1fx (Ctrl+C to stop)\n", rec.name, speedMul)
+		err = replayFromReader(ctx, conn, source, speedMul)
+		closeErr := source.Close()
 		if ctx.Err() != nil {
-			return
+			fmt.Println("\nReplay interrupted.")
+			return closeErr
+		}
+		if err != nil || closeErr != nil || !loop {
+			return errors.Join(err, closeErr)
 		}
 		fmt.Println("Looping...")
 	}
+	return nil
 }
 
-func replayFromReader(ctx context.Context, conn net.Conn, r io.Reader, speedMul float64) error {
+func replayFromReader(ctx context.Context, conn io.Writer, r io.Reader, speedMul float64) error {
 	var (
-		lenBuf      [4]byte
+		packetsIn   = newRecordingPackets(r)
+		timer       *time.Timer
 		prevSession float32
 		packetCount uint64
 		bytesSent   uint64
 		startTime   = time.Now()
+		deadline    = startTime
 	)
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 
 	for {
 		select {
@@ -946,41 +948,51 @@ func replayFromReader(ctx context.Context, conn net.Conn, r io.Reader, speedMul 
 		default:
 		}
 
-		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return fmt.Errorf("read length: %w", err)
+		pkt, err := packetsIn.next()
+		if err == io.EOF {
+			break
 		}
-		pktLen := binary.LittleEndian.Uint32(lenBuf[:])
-		if pktLen == 0 || pktLen > 65535 {
-			return fmt.Errorf("invalid packet length: %d", pktLen)
-		}
-
-		pkt := make([]byte, pktLen)
-		if _, err := io.ReadFull(r, pkt); err != nil {
-			return fmt.Errorf("read packet: %w", err)
+		if err != nil {
+			return err
 		}
 
 		// Timing from sessionTime in packet header (float32 LE at offset 15)
 		if len(pkt) >= 19 {
 			sessionTime := math.Float32frombits(binary.LittleEndian.Uint32(pkt[15:19]))
+			// Use the recorded clock as an absolute schedule so file reads
+			// and timer rounding do not accumulate into a slower replay.
 			if prevSession > 0 && sessionTime > prevSession {
 				delay := time.Duration(float64(sessionTime-prevSession) / speedMul * float64(time.Second))
 				if delay > 0 && delay < 2*time.Second {
-					select {
-					case <-ctx.Done():
-						return ctx.Err()
-					case <-time.After(delay):
+					deadline = deadline.Add(delay)
+					if wait := time.Until(deadline); wait > 0 {
+						if timer == nil {
+							timer = time.NewTimer(wait)
+						} else {
+							timer.Reset(wait)
+						}
+						select {
+						case <-ctx.Done():
+							return ctx.Err()
+						case <-timer.C:
+						}
 					}
+				} else {
+					deadline = time.Now()
 				}
+			} else if prevSession <= 0 || sessionTime < prevSession {
+				deadline = time.Now()
 			}
 			prevSession = sessionTime
 		}
 
-		send(conn, pkt)
+		if n, err := conn.Write(pkt); err != nil {
+			return fmt.Errorf("send packet: %w", err)
+		} else if n != len(pkt) {
+			return io.ErrShortWrite
+		}
 		packetCount++
-		bytesSent += uint64(pktLen)
+		bytesSent += uint64(len(pkt))
 
 		if packetCount%1000 == 0 {
 			elapsed := time.Since(startTime).Seconds()
@@ -989,6 +1001,9 @@ func replayFromReader(ctx context.Context, conn net.Conn, r io.Reader, speedMul 
 		}
 	}
 
+	if packetCount == 0 {
+		return errors.New("empty recording")
+	}
 	elapsed := time.Since(startTime).Seconds()
 	fmt.Printf("\rDone: %d packets | %.1f MB | %.1fs    \n",
 		packetCount, float64(bytesSent)/(1024*1024), elapsed)
@@ -1467,10 +1482,10 @@ func (s *Simulator) BuildCarTelemetry2Packet(frameID uint32) []byte {
 			// 플레이어 DRS 토글 시뮬레이션을 Overtake로 재활용
 			overtakeActive = 1
 		}
-		buf[offset] = boolByte(straight) // ActiveAeroMode: 1=straight(X)
-		buf[offset+1] = 1                // ActiveAeroAvailable
+		buf[offset] = boolByte(straight)                   // ActiveAeroMode: 1=straight(X)
+		buf[offset+1] = 1                                  // ActiveAeroAvailable
 		binary.LittleEndian.PutUint16(buf[offset+2:], 120) // ActiveAeroActivationDistance
-		buf[offset+4] = 1 // OvertakeAvailable
+		buf[offset+4] = 1                                  // OvertakeAvailable
 		buf[offset+5] = overtakeActive
 		binary.LittleEndian.PutUint16(buf[offset+6:], 80) // OvertakeActivationDistance
 		buf[offset+8] = 1                                 // Regulations2026
@@ -1597,10 +1612,10 @@ func (s *Simulator) writeHeader(buf []byte, packetID uint8, frameID uint32) {
 		gameYear = 26
 	}
 	buf[2] = gameYear // GameYear
-	buf[3] = 1                                    // GameMajorVersion
-	buf[4] = 0                                    // GameMinorVersion
-	buf[5] = 1                                    // PacketVersion
-	buf[6] = packetID                             // PacketID
+	buf[3] = 1        // GameMajorVersion
+	buf[4] = 0        // GameMinorVersion
+	buf[5] = 1        // PacketVersion
+	buf[6] = packetID // PacketID
 	binary.LittleEndian.PutUint64(buf[7:15], s.SessionUID)
 	binary.LittleEndian.PutUint32(buf[15:19], math.Float32bits(float32(s.tickCount)/float32(s.TickRate)))
 	binary.LittleEndian.PutUint32(buf[19:23], frameID)

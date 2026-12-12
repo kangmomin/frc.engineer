@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { StrategyResultView, StrategyContextDetails, strategyContextLabel, StrategyCollectionStatus, StrategyEvidenceProgress, StrategyEmptyState, StrategyObservations } from './Strategy';
+import { strategyContextLabel } from '../data/strategyLabels';
+import { StrategyResultView, StrategyContextDetails, StrategyCollectionStatus, StrategyEvidenceProgress, StrategyEmptyState, StrategyObservations } from './Strategy';
 import { strategyResultFixture, strategyContextFixture, strategyCorpusFixture, strategyObservationFixture } from '../data/strategy.testdata';
 
 it('renders measured units, exact pit laps, evidence and accuracy limitations', () => {

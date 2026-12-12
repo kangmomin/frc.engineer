@@ -8,12 +8,16 @@ import { type ReactNode } from 'react';
  * 주의: 전역 오버레이(RemoteConnect, PostRaceDebrief 등)는 스테이지의 자식이 아니라
  * 형제로 렌더해 뷰포트에 고정한다(AppShell 참조).
  */
-export function Stage({ children }: { children: ReactNode }) {
+export function Stage({ children, intercom = false }: { children: ReactNode; intercom?: boolean }) {
   return (
     <div
+      data-intercom-visible={intercom || undefined}
       style={{
-        position: 'fixed',
-        inset: 0,
+        // The replay controls occupy their own row below the stage.
+        position: 'relative',
+        flex: '1 1 auto',
+        height: '100dvh',
+        minHeight: 0,
         overflow: 'hidden',
         background: 'var(--bg-primary)',
         color: 'var(--text-primary)',

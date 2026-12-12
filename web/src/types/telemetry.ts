@@ -96,6 +96,8 @@ export interface RaceListItem {
   sessionType: string;
   playerName: string;
   finalPosition: number;
+  resultStatus?: number;
+  finalizeTrigger?: string;
   fileSizeBytes: number;
   dataStorageMode?: DataStorageMode;
   hasReplay?: boolean;
@@ -214,6 +216,7 @@ export interface CarSetup {
 // present only on schemaVersion>=1 summaries. Every field is optional so legacy (v0)
 // and unknown-future readers degrade gracefully.
 export interface RaceDetail {
+  finalizeTrigger?: string;
   laps?: LapTiming[];
   dynamics?: DynamicsLap[];
   events?: RaceControlNotification[];
@@ -221,6 +224,8 @@ export interface RaceDetail {
 }
 
 export interface RaceSummary {
+  /** Decimal UID, including values above the safe JavaScript integer range. */
+  sessionKey?: string;
   id: string;
   savedAtLocal: string;
   sessionUID: number;
@@ -234,6 +239,8 @@ export interface RaceSummary {
   };
   session: {
     sessionType: string;
+    formula?: number;
+    qualifyingGridSize?: number;
     totalLaps: number;
     safetyCar: string;
     weather: string;
@@ -377,6 +384,8 @@ export interface MarshalZone {
 }
 
 export interface PitwallState {
+  /** Sender-side age; -1 when waiting for the first lap packet. */
+  lapInputAgeMs?: number;
 	/** Decimal uint64 identity, also available before session metadata arrives. */
   sessionUid?: string;
   session: SessionInfo | null;
@@ -424,6 +433,7 @@ export interface CrossoverPrediction {
 }
 
 export interface SessionInfo {
+  gamePaused?: boolean;
   formula?: number;
   qualifyingGridSize?: number;
   sessionUid?: string;

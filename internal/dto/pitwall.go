@@ -2,6 +2,8 @@ package dto
 
 // PitwallState is the comprehensive state DTO broadcast to pitwall clients
 type PitwallState struct {
+	// Relative to sender capture time. -1 until the first valid lap packet.
+	LapInputAgeMS        int64         `json:"lapInputAgeMs,omitempty"`
 	SessionUID           string        `json:"sessionUid,omitempty"` // uint64 identity must retain JavaScript precision, including before Session arrives
 	Session              *SessionInfo  `json:"session"`
 	Drivers              []DriverInfo  `json:"drivers"`
@@ -74,6 +76,7 @@ type CrossoverPredictionDTO struct {
 
 // SessionInfo contains session-level data (weather, track, safety car)
 type SessionInfo struct {
+	GamePaused             bool                    `json:"gamePaused,omitempty"`
 	Formula                uint8                   `json:"formula"`
 	QualifyingGridSize     int                     `json:"qualifyingGridSize,omitempty"` // observed full roster, never packet capacity
 	SessionUID             string                  `json:"sessionUid,omitempty"`

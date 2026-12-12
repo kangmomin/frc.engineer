@@ -4,6 +4,9 @@
 // sell/manage your own listings (3C). No demo data: empty conditions render
 // explicit empty states.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ModalDialog } from '../../ui/ModalDialog';
+import { formatSetupValue, SETUP_FIELDS } from '../data/setupFields';
+import { usePurchases, type Ownership } from '../data/usePurchases';
 import type { HubTheme } from '../theme';
 import { msToTimeShort } from '../format';
 import {
@@ -43,7 +46,7 @@ export function MarketManage(p: Props) {
   const [listings, setListings] = useState<PlatformListingCard[] | null>(null);
   const [detail, setDetail] = useState<OwnerListingDetail | null>(null);
   const [buyer, setBuyer] = useState<PlatformListingCard | null>(null); // browsed listing being viewed
-  const [purchased, setPurchased] = useState<Record<string, Payload>>({}); // listingId → unlocked payload (this session)
+  const purchases = usePurchases(market, configured && !viewOnly ? account?.id ?? null : null);
   const [note, setNote] = useState<string>('');
   const [sellOpen, setSellOpen] = useState(false);
   const privateRowsGeneration = useRef(0);
@@ -78,11 +81,6 @@ export function MarketManage(p: Props) {
       </Bar>
     );
   }
-
-  const markPurchased = (id: string, payload: Payload) => {
-    setPurchased((m) => ({ ...m, [id]: payload }));
-    p.onEconomyChange?.();
-  };
 
   return (
     <>
@@ -137,7 +135,33 @@ export function MarketManage(p: Props) {
         </div>
       )}
 
-      <BuyerBrowse t={t} market={market} trackCtx={p.trackCtx} onSetTrackCtx={p.onSetTrackCtx}
+      {account && !viewOnly && (
+        <section aria-label="구매 내역" style={{ background: t.panel, border: `1px solid ${t.line}`, borderRadius: 12, padding: 16, marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 14, color: t.t1 }}>구매 내역{purchases.cards ? ' · ' + purchases.cards.length : ''}</h2>
+            <button type="button" onClick={purchases.reload} style={ghostBtn(t)}>구매 내역 새로고침</button>
+          </div>
+          {purchases.error ? <div role="alert" style={{ fontSize: 13, color: t.t2 }}>{purchases.error}</div>
+            : !purchases.cards ? <div role="status" style={{ fontSize: 13, color: t.t2 }}>보유 상품 확인 중…</div>
+            : !purchases.cards.length ? <div style={{ fontSize: 13, color: t.t2 }}>구매한 셋업과 전략은 판매가 끝나도 여기에서 다시 열 수 있습니다.</div>
+            : (
+              <div style={{ display: 'grid', gap: 6, maxHeight: 255, overflow: 'auto', padding: 3 }}>
+                {purchases.cards.map((card) => (
+                  <button key={card.id} type="button" aria-haspopup="dialog" onClick={() => setBuyer(card)} className="hubCard"
+                    style={{ display: 'flex', textAlign: 'left', alignItems: 'center', gap: 12, padding: '10px 12px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 8, cursor: 'pointer' }}>
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: 'block', color: t.t1, fontSize: 14, fontWeight: 700, overflowWrap: 'anywhere' }}>{card.title}</span>
+                      <span style={{ color: t.t2, fontSize: 12 }}>{card.kind === 'setup' ? '셋업' : '전략'} · {trackName(card.trackId)} · {card.gameFormat}{card.status !== 'active' && ' · 판매 종료'}</span>
+                    </span>
+                    <span style={{ color: t.accInk, fontWeight: 700, fontSize: 13 }}>다시 열기</span>
+                  </button>
+                ))}
+              </div>
+            )}
+        </section>
+      )}
+
+      <BuyerBrowse ownership={purchases.ownership} t={t} market={market} trackCtx={p.trackCtx} onSetTrackCtx={p.onSetTrackCtx}
         onOpen={setBuyer} onError={setNote} />
 
       {sellOpen && !viewOnly && (
@@ -150,17 +174,24 @@ export function MarketManage(p: Props) {
 
       {buyer && (
         <BuyerDetailModal key={buyer.id} t={t} market={market} card={buyer} canBuy={!!account && !viewOnly} readOnly={viewOnly} canReview={!viewOnly}
-          unlocked={purchased[buyer.id]}
-          onPurchased={(payload) => markPurchased(buyer.id, payload)}
+          ownership={purchases.ownership(buyer.id)}
+          onRetry={purchases.reload}
+          onPurchased={() => { purchases.add(buyer); p.onEconomyChange?.(); }}
           onClose={() => setBuyer(null)} />
       )}
     </>
   );
 }
 
-// --- buyer browse (real listings) ---
+const ownershipLabel: Record<Ownership, string> = {
+  checking: '보유 여부 확인 중…',
+  unavailable: '보유 여부 확인 필요',
+  owned: '보유 중 · 열기',
+  locked: '구매 후 공개',
+};
 
-function BuyerBrowse({ t, market, trackCtx, onSetTrackCtx, onOpen, onError }: {
+function BuyerBrowse({ t, market, trackCtx, onSetTrackCtx, onOpen, onError, ownership }: {
+  ownership: (id: string) => Ownership;
   t: HubTheme; market: PlatformMarket; trackCtx: TrackContext;
   onSetTrackCtx: (c: TrackContext) => void;
   onOpen: (c: PlatformListingCard) => void; onError: (s: string) => void;
@@ -199,23 +230,23 @@ function BuyerBrowse({ t, market, trackCtx, onSetTrackCtx, onOpen, onError }: {
           {trackName(trackCtx.trackId)} · {trackCtx.format} · {kind === 'setup' ? '셋업' : '전략'}으로 등록된 리스팅이 없습니다.
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(min(240px, 100%),1fr))', gap: 10 }}>
           {cards.map((c) => (
-            <div key={c.id} onClick={() => onOpen(c)} className="hubCard"
-              style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '12px 13px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 10, cursor: 'pointer' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button type="button" aria-haspopup="dialog" key={c.id} onClick={() => onOpen(c)} className="hubCard"
+              style={{ display: 'flex', minWidth: 0, textAlign: 'left', flexDirection: 'column', gap: 8, padding: '12px 13px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 10, cursor: 'pointer' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span style={kindChip(t)}>{c.kind === 'setup' ? '셋업' : '전략'}</span>
                 <span style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: 700, color: t.t1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.title}</span>
-              </div>
-              <div style={{ fontFamily: MONO, fontSize: 10, color: t.t3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              </span>
+              <span style={{ fontFamily: MONO, fontSize: 10, color: t.t3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {c.sellerPersona}
                 {c.reviewCount > 0 && <span style={{ color: t.accInk }}> · ★ {c.rating.toFixed(1)} ({c.reviewCount})</span>}
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 2 }}>
-                <span style={{ fontFamily: MONO, fontSize: 9, letterSpacing: '.05em', color: t.t3 }}>LOCKED · 구매 후 공개</span>
+              </span>
+              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 2 }}>
+                <span style={{ fontFamily: MONO, fontSize: 11.5, color: ownership(c.id) === 'owned' ? t.accInk : t.t2 }}>{ownershipLabel[ownership(c.id)]}</span>
                 <span style={{ fontFamily: MONO, fontSize: 13, fontWeight: 700, color: t.accInk }}>⬢ {c.priceCredits}</span>
-              </div>
-            </div>
+              </span>
+            </button>
           ))}
         </div>
       )}
@@ -223,30 +254,29 @@ function BuyerBrowse({ t, market, trackCtx, onSetTrackCtx, onOpen, onError }: {
   );
 }
 
-function BuyerDetailModal({ t, market, card, canBuy, readOnly, canReview, unlocked, onPurchased, onClose }: {
+function BuyerDetailModal({ t, market, card, canBuy, readOnly, canReview, ownership, onRetry, onPurchased, onClose }: {
   t: HubTheme; market: PlatformMarket; card: PlatformListingCard; canBuy: boolean;
   readOnly: boolean; canReview: boolean;
-  unlocked: Payload | undefined; onPurchased: (payload: Payload) => void; onClose: () => void;
+  ownership: Ownership; onRetry: () => void; onPurchased: () => void; onClose: () => void;
 }) {
-  const [reviews, setReviews] = useState<PlatformReview[] | null>(null);
-  const [payload, setPayload] = useState<Payload | undefined>(unlocked);
+  const [payload, setPayload] = useState<Payload | undefined>();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
-  const owned = payload !== undefined;
-
-  useEffect(() => { market.listReviews(card.id).then(setReviews).catch(() => setReviews([])); }, [market, card.id]);
+  const owned = ownership === 'owned' || payload !== undefined;
+  const locked = !owned && ownership === 'locked';
 
   const buy = () => {
+    if (busy || !canBuy || !locked) return;
     setBusy(true); setErr('');
     market.purchase(card.id)
-      .then((r) => { setPayload(r.payload); onPurchased(r.payload); })
+      .then((r) => { setPayload(r.payload); onPurchased(); })
       .catch((e: unknown) => setErr(msgOf(e)))
       .finally(() => setBusy(false));
   };
 
   return (
-    <Overlay onClose={onClose}>
-      <div style={modalCard(t)} onClick={(e) => e.stopPropagation()}>
+    <Overlay label={card.title} onClose={onClose}>
+      <div style={modalCard(t)}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ fontSize: 15, fontWeight: 800, color: t.t1 }}>{card.title}</div>
           <button onClick={onClose} style={ghostBtn(t)}>닫기</button>
@@ -256,14 +286,18 @@ function BuyerDetailModal({ t, market, card, canBuy, readOnly, canReview, unlock
           {card.reviewCount > 0 && <span style={{ color: t.accInk }}> · ★ {card.rating.toFixed(1)} ({card.reviewCount})</span>}
         </div>
 
-        <Label t={t}>{owned ? '공개된 값 (구매 완료)' : '잠김 · 구매 후 공개'}</Label>
-        {owned ? <PayloadView t={t} payload={payload} /> : (
+        <Label t={t}>{owned ? '구매한 상품' : ownershipLabel[ownership]}</Label>
+        {owned ? (
+          payload !== undefined ? <PayloadView t={t} payload={payload} /> : <PurchasedValues t={t} market={market} id={card.id} />
+        ) : ownership === 'unavailable' ? (
+          <button type="button" onClick={onRetry} style={ghostBtn(t)}>구매 내역 다시 확인</button>
+        ) : locked && (
           <div style={{ height: 40, borderRadius: 7, border: `1px dashed ${t.line2}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: MONO, fontSize: 10, letterSpacing: '.08em', color: t.t3, marginBottom: 12 }}>
             ••• LOCKED
           </div>
         )}
 
-        {!owned && (canBuy ? (
+        {locked && (canBuy ? (
           <button onClick={buy} disabled={busy}
             style={{ ...primaryBtn(t), width: '100%', opacity: busy ? 0.5 : 1, cursor: busy ? 'not-allowed' : 'pointer', marginBottom: 4 }}>
             {busy ? '구매 중…' : `⬢ ${card.priceCredits} 구매 · 언락`}
@@ -275,33 +309,91 @@ function BuyerDetailModal({ t, market, card, canBuy, readOnly, canReview, unlock
         ))}
         {err && <div style={{ fontSize: 11.5, color: '#e0392b', margin: '6px 0' }}>{err}</div>}
 
-        <div style={{ marginTop: 14 }}>
-          <Label t={t}>리뷰</Label>
-          {reviews == null ? (
-            <div style={{ fontFamily: MONO, fontSize: 11, color: t.t3 }}>불러오는 중…</div>
-          ) : reviews.length === 0 ? (
-            <div style={{ fontFamily: MONO, fontSize: 11, color: t.t3 }}>아직 리뷰가 없습니다.</div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {reviews.map((r, i) => (
-                <div key={i} style={{ padding: '8px 10px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 7 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 600, color: t.t1 }}>{r.author}</span>
-                    <span style={{ fontFamily: MONO, fontSize: 11, color: t.accInk }}>{'★'.repeat(r.stars)}</span>
-                  </div>
-                  {r.body && <div style={{ fontSize: 11.5, color: t.t2, marginTop: 4 }}>{r.body}</div>}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {owned && canReview && (
-          <ReviewForm t={t} market={market} listingId={card.id}
-            onDone={() => market.listReviews(card.id).then(setReviews).catch(() => { /* keep */ })} />
+        {card.status === 'active' && (
+          <ListingReviews market={market} t={t} listingId={card.id} canReview={owned && canReview} />
         )}
       </div>
     </Overlay>
+  );
+}
+
+function PurchasedValues({ t, market, id }: { t: HubTheme; market: PlatformMarket; id: string }) {
+  const [payload, setPayload] = useState<Payload>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    setError('');
+    setPayload(undefined);
+    // Opening, then immediately leaving a card (including a StrictMode mount)
+    // should not start or finish a private read after cleanup.
+    queueMicrotask(() => {
+      if (signal.aborted) return;
+      void market.purchasedSnapshot(id, AbortSignal.any([signal, AbortSignal.timeout(10000)])).then((data) => {
+        if (!signal.aborted) setPayload(data);
+      }).catch((e: unknown) => {
+        if (!signal.aborted) setError(msgOf(e));
+      });
+    });
+    return () => controller.abort();
+  }, [id, market, attempt]);
+
+  if (error) return (
+    <div role="alert" style={{ color: t.t2, fontSize: 13 }}>
+      {error} <button type="button" style={ghostBtn(t)} onClick={() => setAttempt((n) => n + 1)}>다시 시도</button>
+    </div>
+  );
+  if (payload === undefined) return <div role="status" style={{ color: t.t2, fontSize: 13 }}>구매 당시 값을 불러오는 중…</div>;
+  return <PayloadView t={t} payload={payload} />;
+}
+
+// Reviews belong to the active public listing. Purchased snapshots remain
+// available independently, including after the seller has delisted them.
+function ListingReviews({ t, market, listingId, canReview }: {
+  t: HubTheme; market: PlatformMarket; listingId: string; canReview: boolean;
+}) {
+  const [reviews, setReviews] = useState<PlatformReview[] | null | undefined>(null);
+  const [revision, refresh] = useState(0);
+  const reload = () => refresh(n => n + 1);
+  useEffect(() => {
+    let current = true;
+    market.listReviews(listingId)
+      .then(rows => { if (current) setReviews(rows); })
+      .catch(() => { if (current) setReviews(undefined); });
+    return () => { current = false; };
+  }, [market, listingId, revision]);
+
+  return (
+    <>
+      <div style={{ marginTop: 14 }}>
+        <Label t={t}>리뷰</Label>
+        {reviews === undefined ? (
+          <button type="button" onClick={reload} style={ghostBtn(t)}>리뷰 다시 불러오기</button>
+        ) : reviews === null ? (
+          <div style={{ fontFamily: MONO, fontSize: 11, color: t.t3 }}>불러오는 중…</div>
+        ) : reviews.length === 0 ? (
+          <div style={{ fontFamily: MONO, fontSize: 11, color: t.t3 }}>아직 리뷰가 없습니다.</div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {reviews.map((r, i) => (
+              <div key={i} style={{ padding: '8px 10px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 7 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ fontFamily: MONO, fontSize: 11, fontWeight: 600, color: t.t1 }}>{r.author}</span>
+                  <span style={{ fontFamily: MONO, fontSize: 11, color: t.accInk }}>{'★'.repeat(r.stars)}</span>
+                </div>
+                {r.body && <div style={{ fontSize: 11.5, color: t.t2, marginTop: 4 }}>{r.body}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {canReview && (
+        <ReviewForm t={t} market={market} listingId={listingId} onDone={reload} />
+      )}
+    </>
   );
 }
 
@@ -326,21 +418,24 @@ function ReviewForm({ t, market, listingId, onDone }: { t: HubTheme; market: Pla
   return (
     <div style={{ marginTop: 14, borderTop: `1px solid ${t.line}`, paddingTop: 12 }}>
       <Label t={t}>리뷰 작성 (구매 인증)</Label>
-      <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+      <fieldset aria-label="별점" disabled={busy} style={{ display: 'flex', gap: 4, marginBottom: 10, border: 0, padding: 0 }}>
         {[1, 2, 3, 4, 5].map((n) => (
-          <button key={n} onClick={() => setStars(n)} style={{ background: 'none', border: 0, cursor: 'pointer', fontSize: 18, color: n <= stars ? t.accInk : t.line2, padding: 0 }}>★</button>
+          <label key={n} className="hubStar">
+            <input type="radio" name="review-rating" aria-label={n + '점'} checked={stars === n} onChange={() => setStars(n)} />
+            <span aria-hidden="true">{n <= stars ? '★' : '☆'}</span>
+          </label>
         ))}
-      </div>
+      </fieldset>
       {axes.map(([k, label]) => (
         <div key={k} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
-          <span style={{ fontFamily: MONO, fontSize: 9.5, color: t.t3, width: 52 }}>{label}</span>
-          <input type="range" min={0} max={100} value={perf[k]} onChange={(e) => setPerf((s) => ({ ...s, [k]: Number(e.target.value) }))} style={{ flex: 1 }} />
+          <span style={{ fontFamily: MONO, fontSize: 12, color: t.t2, width: 52 }}>{label}</span>
+          <input type="range" aria-label={label} disabled={busy} min={0} max={100} value={perf[k]} onChange={(e) => setPerf((s) => ({ ...s, [k]: Number(e.target.value) }))} style={{ flex: 1, minWidth: 0, minHeight: 28, accentColor: t.accInk }} />
           <span style={{ fontFamily: MONO, fontSize: 10, color: t.t2, width: 26, textAlign: 'right' }}>{perf[k]}</span>
         </div>
       ))}
-      <textarea value={body} onChange={(e) => setBody(e.target.value)} maxLength={500} placeholder="간단한 후기 (선택)"
+      <textarea aria-label="후기 (선택)" disabled={busy} value={body} onChange={(e) => setBody(e.target.value)} maxLength={500} placeholder="간단한 후기 (선택)"
         style={{ ...inputStyle(t), minHeight: 52, resize: 'vertical', marginTop: 6 }} />
-      {msg && <div style={{ fontSize: 11.5, color: t.t2, marginBottom: 6 }}>{msg}</div>}
+      {msg && <div role="status" style={{ fontSize: 11.5, color: t.t2, marginBottom: 6 }}>{msg}</div>}
       <button onClick={submit} disabled={busy} style={{ ...primaryBtn(t), width: '100%', opacity: busy ? 0.5 : 1 }}>{busy ? '등록 중…' : '리뷰 등록'}</button>
     </div>
   );
@@ -349,9 +444,9 @@ function ReviewForm({ t, market, listingId, onDone }: { t: HubTheme; market: Pla
 function PayloadView({ t, payload }: { t: HubTheme; payload: Payload }) {
   if (payload && isStintPayload(payload)) {
     return (
-      <div style={{ display: 'flex', gap: 2, height: 30, borderRadius: 6, overflow: 'hidden', marginBottom: 12 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
         {payload.map((st, i) => (
-          <div key={i} style={{ flex: st.laps, background: t.inset, border: `1px solid ${t.line}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div key={i} style={{ flex: st.laps, minWidth: 84, minHeight: 36, background: t.inset, border: `1px solid ${t.line}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
             <span style={{ fontFamily: MONO, fontSize: 10, fontWeight: 700, color: t.t1 }}>{st.compound}·{st.laps}</span>
           </div>
         ))}
@@ -359,13 +454,18 @@ function PayloadView({ t, payload }: { t: HubTheme; payload: Payload }) {
     );
   }
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 1, background: t.line, border: `1px solid ${t.line}`, borderRadius: 7, overflow: 'hidden', marginBottom: 12 }}>
-      {Object.entries(payload ?? {}).map(([k, v]) => (
-        <div key={k} style={{ background: t.inset, padding: '8px 4px', textAlign: 'center' }}>
-          <div style={{ fontFamily: MONO, fontSize: 7.5, color: t.t3 }}>{k}</div>
-          <div style={{ fontFamily: MONO, fontSize: 11, fontWeight: 700, color: t.t1, marginTop: 2 }}>{String(v)}</div>
-        </div>
-      ))}
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(121px, 1fr))', gap: 1, background: t.line, border: `1px solid ${t.line}`, borderRadius: 7, overflow: 'hidden', marginBottom: 12 }}>
+      {Object.entries(payload ?? {}).map(([key, value]) => {
+        const field = SETUP_FIELDS.find((f) => f.key === key);
+        return (
+          <div key={key} style={{ background: t.inset, padding: '8px 4px', textAlign: 'center' }}>
+            <div style={{ fontFamily: MONO, fontSize: 11, color: t.t2, overflowWrap: 'anywhere' }}>{field?.label ?? key}</div>
+            <div style={{ fontFamily: MONO, fontSize: 13, fontWeight: 700, color: t.t1, marginTop: 2 }}>
+              {formatSetupValue(value, field?.unit)}
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -375,15 +475,15 @@ function PayloadView({ t, payload }: { t: HubTheme; payload: Payload }) {
 function MyListingRow({ t, c, onOpen, onDelist }: { t: HubTheme; c: PlatformListingCard; onOpen: () => void; onDelist?: () => void }) {
   const active = c.status === 'active';
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 11px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 8 }}>
+    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 10, padding: '9px 11px', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 8 }}>
       <span style={kindChip(t)}>{c.kind === 'setup' ? '셋업' : '전략'}</span>
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ flex: '1 1 130px', minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 600, color: t.t1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.title}</div>
         <div style={{ fontFamily: MONO, fontSize: 9.5, color: t.t3, marginTop: 2 }}>{c.gameFormat} · TRK {c.trackId}</div>
       </div>
       <span style={{ fontFamily: MONO, fontSize: 12, fontWeight: 700, color: t.accInk }}>⬢ {c.priceCredits}</span>
       <span style={{ fontFamily: MONO, fontSize: 9, letterSpacing: '.05em', color: active ? t.ok : t.t3 }}>{active ? 'ACTIVE' : 'DELISTED'}</span>
-      <button onClick={onOpen} style={ghostBtn(t)}>상세</button>
+      <button type="button" aria-haspopup="dialog" aria-label={c.title + ' 상세'} onClick={onOpen} style={ghostBtn(t)}>상세</button>
       {active && onDelist && <button onClick={onDelist} style={dangerBtn(t)}>내리기</button>}
     </div>
   );
@@ -419,8 +519,8 @@ function SellModal({ t, market, onClose, onCreated }: {
   };
 
   return (
-    <Overlay onClose={onClose}>
-      <div style={modalCard(t)} onClick={(e) => e.stopPropagation()}>
+    <Overlay label="내 기록 판매" onClose={onClose}>
+      <div style={modalCard(t)}>
         <div style={{ fontSize: 15, fontWeight: 800, color: t.t1, marginBottom: 4 }}>내 기록 판매</div>
         <div style={{ fontSize: 11.5, color: t.t3, marginBottom: 14 }}>본인 plausible 레이스의 셋업/전략을 불변 스냅샷으로 등록합니다.</div>
 
@@ -458,10 +558,10 @@ function SellModal({ t, market, onClose, onCreated }: {
         </div>
 
         <Label t={t}>제목</Label>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} placeholder="예: Bahrain 퀄리 셋업" style={inputStyle(t)} />
+        <input aria-label="제목" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} placeholder="예: Bahrain 퀄리 셋업" style={inputStyle(t)} />
 
         <Label t={t}>가격 (크레딧)</Label>
-        <input value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" style={inputStyle(t)} />
+        <input aria-label="가격 (크레딧)" value={price} onChange={(e) => setPrice(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" style={inputStyle(t)} />
 
         {err && <div style={{ fontSize: 11.5, color: '#e0392b', marginTop: 10 }}>{err}</div>}
 
@@ -480,8 +580,8 @@ function SellModal({ t, market, onClose, onCreated }: {
 function OwnerDetailModal({ t, data, onClose }: { t: HubTheme; data: { card: PlatformListingDetail; similar: PlatformListingCard[] }; onClose: () => void }) {
   const { card, similar } = data;
   return (
-    <Overlay onClose={onClose}>
-      <div style={modalCard(t)} onClick={(e) => e.stopPropagation()}>
+    <Overlay label={card.title} onClose={onClose}>
+      <div style={modalCard(t)}>
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
           <div style={{ fontSize: 15, fontWeight: 800, color: t.t1 }}>{card.title}</div>
           <button onClick={onClose} style={ghostBtn(t)}>닫기</button>
@@ -528,11 +628,11 @@ function Bar({ t, children }: { t: HubTheme; children: React.ReactNode }) {
   return <div style={{ background: t.panel, border: `1px solid ${t.line}`, borderRadius: 12, padding: '12px 16px', marginBottom: 16 }}>{children}</div>;
 }
 
-function Overlay({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+function Overlay({ children, onClose, label }: { children: React.ReactNode; onClose: () => void; label: string }) {
   return (
-    <div onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50, padding: 20 }}>
+    <ModalDialog className="marketDialog" label={label} onDismiss={onClose}>
       {children}
-    </div>
+    </ModalDialog>
   );
 }
 
@@ -557,7 +657,7 @@ function kindChip(t: HubTheme): React.CSSProperties {
   return { fontFamily: MONO, fontSize: 9, letterSpacing: '.05em', color: t.accInk, background: t.accSoft, border: `1px solid ${t.accBorder}`, borderRadius: 4, padding: '2px 6px' };
 }
 function modalCard(t: HubTheme): React.CSSProperties {
-  return { background: t.panel, border: `1px solid ${t.line}`, borderRadius: 14, padding: 22, width: 'min(480px,92vw)', maxHeight: '86vh', overflow: 'auto' };
+  return { background: t.panel, border: `1px solid ${t.line}`, borderRadius: 14, padding: 'clamp(14px, 4vw, 22px)', width: 'min(480px,92vw)', maxHeight: '88dvh', overflow: 'auto', overflowWrap: 'anywhere' };
 }
 function inputStyle(t: HubTheme): React.CSSProperties {
   return { width: '100%', boxSizing: 'border-box', background: t.inset, border: `1px solid ${t.line}`, borderRadius: 8, padding: '9px 11px', fontSize: 13, color: t.t1, marginBottom: 4, fontFamily: 'inherit' };

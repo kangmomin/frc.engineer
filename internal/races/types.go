@@ -1,6 +1,7 @@
 package races
 
 import (
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type RaceSummary struct {
 	ID              string                   `json:"id"`
 	SchemaVersion   int                      `json:"schemaVersion"`
 	SavedAtLocal    string                   `json:"savedAtLocal"`
+	SessionKey      string                   `json:"sessionKey,omitempty"` // exact uint64 for JS clients
 	SessionUID      uint64                   `json:"sessionUID"`
 	DataStorageMode rtconfig.DataStorageMode `json:"dataStorageMode,omitempty"`
 	GameFormat      string                   `json:"gameFormat,omitempty"`
@@ -81,12 +83,14 @@ type TrackInfo struct {
 
 // SessionSummary captures session-level race context.
 type SessionSummary struct {
-	SessionType string  `json:"sessionType"`
-	TotalLaps   int     `json:"totalLaps"`
-	SafetyCar   string  `json:"safetyCar"`
-	Weather     string  `json:"weather"`
-	AirTemp     float32 `json:"airTemp"`
-	TrackTemp   float32 `json:"trackTemp"`
+	Formula            uint8   `json:"formula"`
+	QualifyingGridSize int     `json:"qualifyingGridSize,omitempty"`
+	SessionType        string  `json:"sessionType"`
+	TotalLaps          int     `json:"totalLaps"`
+	SafetyCar          string  `json:"safetyCar"`
+	Weather            string  `json:"weather"`
+	AirTemp            float32 `json:"airTemp"`
+	TrackTemp          float32 `json:"trackTemp"`
 }
 
 // RaceStint summarises one tire stint. StartLap/EndLap/TireWearPct are rich
@@ -209,6 +213,8 @@ type RaceListItem struct {
 	DataStorageMode rtconfig.DataStorageMode `json:"dataStorageMode,omitempty"`
 	HasReplay       bool                     `json:"hasReplay"`
 	FrameCount      int                      `json:"frameCount"`
+	ResultStatus    int                      `json:"resultStatus,omitempty"`
+	FinalizeTrigger string                   `json:"finalizeTrigger,omitempty"`
 }
 
 // BuildSummary creates a race summary from the latest pitwall snapshot plus the
@@ -230,6 +236,9 @@ func BuildSummary(sessionUID uint64, state *dto.PitwallState, counts Notificatio
 		return out
 	}
 
+	if sessionUID != 0 {
+		out.SessionKey = strconv.FormatUint(sessionUID, 10)
+	}
 	out.GameFormat = gameFormatLabel(state.GameFormat)
 
 	if state.Session != nil {
@@ -238,24 +247,26 @@ func BuildSummary(sessionUID uint64, state *dto.PitwallState, counts Notificatio
 			TrackName: state.Session.TrackName,
 		}
 		out.Session = SessionSummary{
-			SessionType: state.Session.SessionType,
-			TotalLaps:   state.Session.TotalLaps,
-			SafetyCar:   state.Session.SafetyCar,
-			Weather:     state.Session.Weather,
-			AirTemp:     state.Session.AirTemp,
-			TrackTemp:   state.Session.TrackTemp,
+			Formula:            state.Session.Formula,
+			QualifyingGridSize: state.Session.QualifyingGridSize,
+			SessionType:        state.Session.SessionType,
+			TotalLaps:          state.Session.TotalLaps,
+			SafetyCar:          state.Session.SafetyCar,
+			Weather:            state.Session.Weather,
+			AirTemp:            state.Session.AirTemp,
+			TrackTemp:          state.Session.TrackTemp,
 		}
 	}
 
 	if len(state.Drivers) > 0 {
 		out.Drivers = make([]DriverSummary, 0, len(state.Drivers))
-		for _, d := range state.Drivers {
+		for i, d := range state.Drivers {
 			driver := DriverSummary{
 				DriverIndex:   d.Index,
 				Name:          d.Name,
 				TeamID:        d.TeamID,
 				Position:      d.Position,
-				CompletedLaps: d.CurrentLapNum,
+				CompletedLaps: completedLaps(d, i == state.PlayerIndex, out.Session, detail),
 				BestLapMS:     uint32(maxf32(d.BestLapTime, 0)),
 				LastLapMS:     uint32(maxf32(d.LastLapTime, 0)),
 				PitStops:      d.NumPitStops,
@@ -279,7 +290,7 @@ func BuildSummary(sessionUID uint64, state *dto.PitwallState, counts Notificatio
 				Name:          p.Name,
 				TeamID:        p.TeamID,
 				FinalPosition: p.Position,
-				CompletedLaps: p.CurrentLapNum,
+				CompletedLaps: out.Drivers[playerIdx].CompletedLaps,
 				BestLapMS:     uint32(maxf32(p.BestLapTime, 0)),
 				LastLapMS:     uint32(maxf32(p.LastLapTime, 0)),
 				PitStops:      p.NumPitStops,
@@ -288,10 +299,14 @@ func BuildSummary(sessionUID uint64, state *dto.PitwallState, counts Notificatio
 			// The player's stints drive the rich Detail's per-lap tyre mapping, so
 			// synthesize the final in-progress stint (StintHistory only closes on a
 			// compound change — the last, ongoing stint is otherwise missing).
-			out.Player.Stints = appendCurrentStint(stintsFromDTO(p.StintHistory), p)
+			out.Player.Stints = appendCurrentStint(stintsFromDTO(p.StintHistory), p, out.Player.CompletedLaps)
 			out.Debrief = buildDebrief(p, state, out.Highlights.FastestLapMS, timeline)
 
 			out.Detail = buildDetail(detail, p, out.Player.Stints)
+			if _, settled := out.FinishPosition(); !settled && detail != nil {
+				out.Debrief.WinnerName = ""
+				out.Debrief.GapToWinnerMS = 0
+			}
 		}
 	}
 	if detail != nil && detail.PrivateCapture != nil {
@@ -301,6 +316,52 @@ func BuildSummary(sessionUID uint64, state *dto.PitwallState, counts Notificatio
 	}
 
 	return out
+}
+
+func completedLaps(driver dto.DriverInfo, player bool, session SessionSummary, detail *dto.RaceDetailInput) int {
+	if detail != nil {
+		if n, ok := detail.CompletedLapsByCar[driver.Index]; ok {
+			return n
+		}
+		if player {
+			last := 0
+			for _, lap := range detail.PlayerLaps {
+				if lap.LapMs > 0 {
+					last = max(last, lap.LapNumber)
+				}
+			}
+			if last > 0 {
+				return last
+			}
+		}
+	}
+	// Some remote cars have no session history. A finished race can stop
+	// advancing the live counter at the line. Active and retired cars still
+	// have an in-progress lap; a qualifying out-lap is not a completed lap.
+	if driver.ResultStatus == 3 && session.IsRace() {
+		if session.TotalLaps > 0 {
+			return max(0, min(driver.CurrentLapNum, session.TotalLaps))
+		}
+		return max(0, driver.CurrentLapNum)
+	}
+	return max(0, driver.CurrentLapNum-1)
+}
+
+func (s SessionSummary) IsRace() bool {
+	return s.SessionType == "Race" || s.SessionType == "Race 2" || s.SessionType == "Race 3"
+}
+
+// FinishPosition follows the same SEND gate for the local result and upload.
+// A position can be observed without being a finish, e.g. on a mid-race exit.
+func (s *RaceSummary) FinishPosition() (int, bool) {
+	if s == nil || s.Detail == nil || s.Detail.FinalizeTrigger != "SEND" || !s.Session.IsRace() {
+		return 0, false
+	}
+	p := s.Player
+	if p.ResultStatus < 3 || p.ResultStatus > 7 || p.FinalPosition < 1 || p.FinalPosition > 24 {
+		return 0, false
+	}
+	return p.FinalPosition, true
 }
 
 // gameFormatLabel maps the packet format year to the platform's game_format label
@@ -338,7 +399,7 @@ func stintsFromDTO(src []dto.StintInfoDTO) []RaceStint {
 // list spans the whole race — StintHistory only closes a stint on a compound
 // change, so the last, in-progress stint is otherwise missing. StartLap continues
 // from the last closed stint; wear is the current 4-corner average.
-func appendCurrentStint(stints []RaceStint, p dto.DriverInfo) []RaceStint {
+func appendCurrentStint(stints []RaceStint, p dto.DriverInfo, completed int) []RaceStint {
 	if p.TireCompound == "" || p.TireCompound == "unknown" {
 		return stints
 	}
@@ -347,7 +408,7 @@ func appendCurrentStint(stints []RaceStint, p dto.DriverInfo) []RaceStint {
 		lastEnd = stints[n-1].EndLap
 	}
 	start := lastEnd + 1
-	end := p.CurrentLapNum
+	end := completed
 	if end < start {
 		return stints // no completed lap in the current stint yet
 	}
@@ -391,7 +452,7 @@ func buildDetail(in *dto.RaceDetailInput, p dto.DriverInfo, stints []RaceStint) 
 		Completeness:    cloneCompleteness(in.Completeness),
 	}
 	if len(detail.Laps) == 0 && len(detail.Dynamics) == 0 && len(detail.Events) == 0 && detail.Setup == nil &&
-		detail.TrackOutline == nil && detail.Completeness == nil {
+		detail.TrackOutline == nil && detail.Completeness == nil && detail.FinalizeTrigger == "" {
 		return nil
 	}
 	return detail

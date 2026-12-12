@@ -1,14 +1,21 @@
 import { useMemo, useState } from 'react';
 import { useLocalStorage } from '../../hooks/useLocalStorage';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { clamp } from '../../utils/formatters';
-import { COL_ORDER, COL_W, DEFAULT_COL_VISIBILITY, DRIVER_COL_W, MAX_COL_WIDTH, MIN_COL_WIDTH, type ColumnKey, type WidthKey } from './columns';
+import { COL_ORDER, DEFAULT_COL_VISIBILITY, LAPTOP_WIDTHS, WIDE_WIDTHS, MAX_COL_WIDTH, MIN_COL_WIDTH, type ColumnKey, type WidthKey } from './columns';
 
 /** Every resizable width key: the visible columns plus the fixed Driver column. */
 const WIDTH_KEYS: WidthKey[] = [...COL_ORDER, 'driver'];
 
-/** Default width for any width key (Driver has its own default, not in COL_W). */
-function defaultWidth(key: WidthKey): number {
-  return key === 'driver' ? DRIVER_COL_W : COL_W[key];
+function useDefaultWidths() {
+  const laptop = useMediaQuery('(max-width: 1599px)');
+  const shortNames = useMediaQuery('(max-width: 1429px)');
+  const codes = useMediaQuery('(max-width: 1359px)');
+  return useMemo(() => {
+    if (!laptop) return WIDE_WIDTHS;
+    if (!shortNames) return LAPTOP_WIDTHS;
+    return { ...LAPTOP_WIDTHS, driver: codes ? 118 : 200 };
+  }, [laptop, shortNames, codes]);
 }
 
 export type PanelKey = 'myCar' | 'predictor' | 'pitExit' | 'strategy' | 'weather' | 'tyres';
@@ -100,6 +107,7 @@ interface DragState {
  * useLocalStorage의 validate 콜백이 기본값으로 폴백한다(try/catch는 훅 내부에 있음).
  */
 export function useDisplayPrefs(): DisplayPrefs {
+  const defaults = useDefaultWidths();
   const [cols, setCols] = useLocalStorage<Record<ColumnKey, boolean>>('pw_cols', DEFAULT_COL_VISIBILITY, validateCols);
   const [colW, setColW] = useLocalStorage<Partial<Record<WidthKey, number>>>('pw_colw', {}, validateColW);
   const [panels, setPanels] = useLocalStorage<Record<PanelKey, boolean>>('pw_panels', DEFAULT_PANEL_VISIBILITY, validatePanels);
@@ -121,7 +129,7 @@ export function useDisplayPrefs(): DisplayPrefs {
   /** 키보드 리사이즈(←/→ ±10px 등)용. 드래그와 동일하게 clamp를 재사용하고, no-op이면 setColW를 생략한다. */
   const nudgeWidth = (key: WidthKey, delta: number) => {
     setColW((prev) => {
-      const current = prev[key] ?? defaultWidth(key);
+      const current = prev[key] ?? defaults[key];
       const next = Math.round(clamp(current + delta, MIN_COL_WIDTH, MAX_COL_WIDTH));
       return current === next ? prev : { ...prev, [key]: next };
     });
@@ -137,7 +145,7 @@ export function useDisplayPrefs(): DisplayPrefs {
     const pointerId = e.pointerId;
     handle.setPointerCapture?.(pointerId);
     const startX = e.clientX;
-    const startW = colW[key] ?? defaultWidth(key);
+    const startW = colW[key] ?? defaults[key];
     let liveWidth = startW;
 
     const onMove = (ev: PointerEvent) => {
@@ -169,10 +177,10 @@ export function useDisplayPrefs(): DisplayPrefs {
 
   const resolvedColW = useMemo(() => {
     const result = {} as Record<WidthKey, number>;
-    for (const k of WIDTH_KEYS) result[k] = colW[k] ?? defaultWidth(k);
+    for (const k of WIDTH_KEYS) result[k] = colW[k] ?? defaults[k];
     if (dragState) result[dragState.key] = dragState.width;
     return result;
-  }, [colW, dragState]);
+  }, [colW, dragState, defaults]);
 
   return { cols, toggleCol, colW: resolvedColW, startResize, nudgeWidth, resetWidths, panels, togglePanel, weatherStep, setWeatherStep, pitLossSec, setPitLossSec };
 }

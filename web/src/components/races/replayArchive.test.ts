@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { RaceListItem, ReplayFrame } from '../../types/telemetry';
 import {
   buildReplayMarkers,
   filterRaceArchive,
   formatRaceFileSize,
+  loadReplayStream,
   resolveRaceArchiveOpenMode,
   type RaceArchiveFilters,
 } from './replayArchive';
@@ -327,3 +328,45 @@ function createFrame(index: number): ReplayFrame {
     raceControl: [],
   };
 }
+
+describe('loadReplayStream', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function stream() {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start(c) { controller = c; }, cancel });
+    vi.stubGlobal('fetch', async () => new Response(body, { headers: { 'Content-Type': 'application/x-ndjson' } }));
+    return { body, controller, cancel };
+  }
+
+  it('publishes a complete frame before EOF, preserves split UTF-8 and handles a missing final newline', async () => {
+    const { body, controller } = stream();
+    const progress: number[] = [];
+    const done = loadReplayStream('race', undefined, ({ frames }) => progress.push(frames.length));
+    const first = createFrame(0);
+    first.pitwall.drivers[0].name = '홍길동';
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode('{"type":"meta","frameIntervalMs":40}\n' + JSON.stringify({ type: 'frame', frame: first }) + '\n');
+    const split = bytes.indexOf(encoder.encode('홍')[0]) + 1;
+    controller.enqueue(bytes.subarray(0, split));
+    controller.enqueue(bytes.subarray(split));
+    await vi.waitFor(() => expect(progress).toEqual([1]));
+    controller.enqueue(encoder.encode(JSON.stringify({ type: 'frame', frame: createFrame(1) })));
+    controller.close();
+    const result = await done;
+    expect(result.frames).toHaveLength(2);
+    expect(result.frames[0].pitwall.drivers[0].name).toBe('홍길동');
+    expect(result.meta?.frameIntervalMs).toBe(40);
+    expect(body.locked).toBe(false);
+  });
+
+  it('cancels a malformed response without consuming the rest of a large archive', async () => {
+    const { body, controller, cancel } = stream();
+    const done = loadReplayStream('race');
+    controller.enqueue(new TextEncoder().encode('invalid\n'));
+    await expect(done).rejects.toThrow();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  });
+});

@@ -63,6 +63,8 @@ type Call struct {
 	ExpiresAt  time.Time       `json:"expiresAt"`
 	Decision   *DecisionRecord `json:"decision,omitempty"`
 
+	SessionReset bool `json:"-"`
+
 	// forced calls (driver requests) ignore verbosity and category mutes.
 	forced bool
 }

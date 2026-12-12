@@ -1,0 +1,22 @@
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  flex: none;
+  padding: 9px 14px;
+  background: #342913;
+  border: 1px solid #967537;
+  border-radius: 8px;
+  color: #ffdf9a;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.notice strong {
+  color: #fff0cc;
+}
+
+@media (max-width: 640px) {
+  .notice { gap: 4px 12px; font-size: 13px; }
+}

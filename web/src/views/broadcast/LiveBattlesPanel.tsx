@@ -1,3 +1,4 @@
+import styles from './BroadcastView.module.css';
 import { PanelTitle } from '../../ui';
 
 export interface BattleCard {
@@ -22,18 +23,20 @@ export interface BattleCard {
   confidence: number | null;
 }
 
-export function LiveBattlesPanel({ cards, detail }: { cards: BattleCard[]; detail: string }) {
+export function LiveBattlesPanel({ cards, detail, paused }: { cards: BattleCard[]; detail: string; paused?: boolean }) {
   return (
-    <div style={{ flex: 'none', background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: 13, display: 'flex', flexDirection: 'column', gap: 9 }}>
+    <section className={styles.battles} aria-label="Live battles">
       <PanelTitle title="Live Battles" tone="secondary" detail={detail} />
       {cards.length === 0 ? (
-        <div style={{ padding: '18px 0', textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>No cars within striking range</div>
+        <div style={{ padding: '18px 0', textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+          {paused ? 'Waiting for fresh lap data' : 'No cars within striking range'}
+        </div>
       ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+        <div className={styles.cards}>
           {cards.map((b) => {
             const accent = b.closing ? 'var(--accent-lime)' : 'var(--accent-soft)';
             return (
-              <div key={b.key} style={{ background: 'rgba(14,14,15,.5)', border: '1px solid var(--bg-panel-border)', borderLeft: `3px solid ${accent}`, borderRadius: 'var(--radius-md)', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div key={b.key} className={styles.card} style={{ background: 'rgba(14,14,15,.5)', border: '1px solid var(--bg-panel-border)', borderLeft: `3px solid ${accent}`, borderRadius: 'var(--radius-md)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <span style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 12, letterSpacing: '0.06em', color: accent }}>BATTLE FOR {b.posLabel}</span>
                   <span style={{ fontSize: 10.5, letterSpacing: '0.04em', color: 'var(--text-muted)', textTransform: 'uppercase' }}>{b.trendText}</span>
@@ -58,7 +61,7 @@ export function LiveBattlesPanel({ cards, detail }: { cards: BattleCard[]; detai
                     </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                <div className={styles.prediction}>
                   <span style={{ flex: 'none', fontSize: 9, letterSpacing: '0.1em', color: 'var(--text-muted)', textTransform: 'uppercase' }}>Predict</span>
                   <span style={{ flex: 1, fontSize: 12, fontWeight: 600, color: accent }}>{b.predict}</span>
                   <div
@@ -78,6 +81,6 @@ export function LiveBattlesPanel({ cards, detail }: { cards: BattleCard[]; detai
           })}
         </div>
       )}
-    </div>
+    </section>
   );
 }

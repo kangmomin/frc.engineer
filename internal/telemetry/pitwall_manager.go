@@ -38,6 +38,7 @@ type PitwallManager struct {
 	carSetups         *packets.PacketCarSetupData
 	tyreSets          [packets.MaxCars]*packets.PacketTyreSetsData
 	sessionHistory    [packets.MaxCars]*packets.PacketSessionHistoryData
+	classifiedLaps    map[int]int
 	motionEx          *packets.PacketMotionExData
 	playerIndex       uint8
 	strategyMgr       *StrategyManager
@@ -289,6 +290,7 @@ func (pm *PitwallManager) noteSessionUIDLocked(uid uint64) {
 		pm.strategyMgr.Reset()
 		pm.tyreSets = [packets.MaxCars]*packets.PacketTyreSetsData{}
 		pm.sessionHistory = [packets.MaxCars]*packets.PacketSessionHistoryData{}
+		pm.classifiedLaps = nil
 		pm.peakActiveCars = 0
 		pm.lastTrackID = -1 // 다음 BuildState에서 트랙맵 재전송 트리거
 		pm.dynamicsAnalyzer.Reset()
@@ -535,6 +537,7 @@ func (pm *PitwallManager) buildStateLocked(visibilityMode telemetryvisibility.Mo
 	if pm.session != nil {
 		si := &dto.SessionInfo{
 			Formula:                pm.session.Formula,
+			GamePaused:             pm.session.GamePaused,
 			SessionUID:             state.SessionUID,
 			Weather:                weatherString(pm.session.Weather),
 			TrackTemp:              float32(pm.session.TrackTemperature),
@@ -1201,6 +1204,40 @@ func (pm *PitwallManager) CaptureStartLap() int {
 	pm.mu.RLock()
 	defer pm.mu.RUnlock()
 	return pm.captureStartLap
+}
+
+// Classification can arrive after SEND, with UID 0, or even after a new
+// session begins. It must never switch sessions or revise an archived result.
+func (pm *PitwallManager) observeClassification(uid uint64, counts *packets.FinalLapCounts) {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	if uid != 0 && uid == pm.lastSessionUID {
+		pm.classifiedLaps = counts.Completed
+	}
+}
+
+func (pm *PitwallManager) completedLapsByCar() map[int]int {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	out := make(map[int]int, packets.MaxCars)
+	for car, history := range pm.sessionHistory {
+		if n, ok := pm.classifiedLaps[car]; ok {
+			out[car] = n
+			continue
+		}
+		if history == nil {
+			continue
+		}
+		// A session history can include an unfinished last lap or holes.
+		// The last timed lap number includes invalidated laps and late joins.
+		for i := min(int(history.NumLaps), packets.MaxNumLapsInHistory); i > 0; i-- {
+			if history.LapHistoryData[i-1].LapTimeInMS > 0 {
+				out[car] = i
+				break
+			}
+		}
+	}
+	return out
 }
 
 // PlayerHasCompletedLap reports whether the player's session history holds at

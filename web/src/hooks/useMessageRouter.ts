@@ -7,6 +7,10 @@ import type {
 } from '../types/telemetry';
 import { useTelemetryStore } from '../store/telemetryStore';
 
+// A hidden tab can defer requestAnimationFrame for minutes. Retain the
+// receipt time, not the time the user returned to the tab.
+const receivedAt = new WeakMap<PitwallState, number>();
+
 interface WebSocketMessage {
   type: string;
   data?: unknown;
@@ -17,7 +21,7 @@ interface WebSocketMessage {
  * Both WebSocket (local) and WebRTC DataChannel (remote) modes use this.
  */
 export interface MessageRouterActions {
-  setPitwallState: (state: PitwallState | null) => void;
+  setPitwallState: (state: PitwallState | null, receivedAt?: number) => void;
   updatePositions: (positions: CarPosition[]) => void;
   addRaceControlNotification: (n: RaceControlNotification) => void;
   setRaceResult: (r: RaceSummary) => void;
@@ -31,30 +35,37 @@ export interface MessageRouterRefs {
   rcSeq: { current: number };
 }
 
+function flushPitwall(actions: MessageRouterActions, refs: MessageRouterRefs) {
+  const frame = refs.pendingPitwall.current;
+  if (!frame) return;
+  refs.pendingPitwall.current = null;
+  actions.setPitwallState(frame, receivedAt.get(frame));
+}
+
 /**
- * Routes a raw JSON message string to the appropriate store action.
+ * Routes a raw or decoded message to the appropriate store action.
  * Returns true if the message was handled.
  */
 export function routeMessage(
-  raw: string | ArrayBuffer,
+  raw: string | ArrayBuffer | WebSocketMessage,
   actions: MessageRouterActions,
   refs: MessageRouterRefs,
 ): boolean {
-  // Skip if playback is active
-  if (useTelemetryStore.getState().playbackActive) return false;
-
   try {
     let message: WebSocketMessage;
     if (raw instanceof ArrayBuffer) {
       message = decode(new Uint8Array(raw)) as WebSocketMessage;
-    } else {
+    } else if (typeof raw === 'string') {
       // Fallback for text messages (e.g. signaling)
       if (raw.startsWith('{"type":"telemetry"')) return false;
       message = JSON.parse(raw) as WebSocketMessage;
+    } else {
+      message = raw;
     }
 
     switch (message.type) {
       case 'positionUpdate':
+        if (useTelemetryStore.getState().playbackActive) return false;
         // Batch 60Hz position updates with rAF — only latest frame rendered
         refs.pendingPositions.current = message.data as CarPosition[];
         if (!refs.positionsRaf.current) {
@@ -75,24 +86,19 @@ export function routeMessage(
 
       case 'pitwallState':
         // Batch with rAF so React renders at most once per frame
+        if (!message.data || typeof message.data !== 'object') return false;
         refs.pendingPitwall.current = message.data as PitwallState;
+        receivedAt.set(refs.pendingPitwall.current, performance.now());
         if (!refs.pitwallRaf.current) {
           refs.pitwallRaf.current = requestAnimationFrame(() => {
             refs.pitwallRaf.current = 0;
-            // rAF 대기 중 재생이 시작됐으면 pending 프레임 폐기 (리플레이 오염 방지)
-            if (useTelemetryStore.getState().playbackActive) {
-              refs.pendingPitwall.current = null;
-              return;
-            }
-            if (refs.pendingPitwall.current) {
-              actions.setPitwallState(refs.pendingPitwall.current);
-              refs.pendingPitwall.current = null;
-            }
+            flushPitwall(actions, refs);
           });
         }
         return true;
 
       case 'raceControl':
+        flushPitwall(actions, refs);
         actions.addRaceControlNotification(normalizeRaceControl(
           message.data as Partial<RaceControlNotification> | undefined,
           refs.rcSeq.current++,
@@ -100,6 +106,9 @@ export function routeMessage(
         return true;
 
       case 'raceResult':
+        // Apply a new session boundary queued for this frame before comparing
+        // the result identity. An old packet cannot overwrite a new session.
+        flushPitwall(actions, refs);
         actions.setRaceResult(message.data as RaceSummary);
         return true;
     }

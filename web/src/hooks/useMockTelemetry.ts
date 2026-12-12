@@ -1,6 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PitwallState } from '../types/telemetry';
-import { buildMockMessages, buildQualiMockMessages } from '../mock/mockData';
 import type { MockScenario } from '../runtimeFlags';
 import { useTelemetryStore } from '../store/telemetryStore';
 import { routeMessage } from './useMessageRouter';
@@ -15,6 +14,7 @@ export function useMockTelemetry(enabled: boolean, scenario: MockScenario = 'rac
   const addRaceControlNotification = useTelemetryStore((state) => state.addRaceControlNotification);
   const setRaceResult = useTelemetryStore((state) => state.setRaceResult);
 
+  const [loadError, setLoadError] = useState<Error | null>(null);
   const pendingPitwallRef = useRef<PitwallState | null>(null);
   const pitwallRafRef = useRef(0);
   const pendingPositionsRef = useRef<import('../types/telemetry').CarPosition[] | null>(null);
@@ -24,12 +24,14 @@ export function useMockTelemetry(enabled: boolean, scenario: MockScenario = 'rac
   useEffect(() => {
     if (!enabled) return undefined;
 
+    let disposed = false;
+    let intervalId: number | undefined;
     let tick = 0;
 
-    const applyFrame = () => {
+    const applyFrame = (build: typeof import('../mock/mockData').buildMockMessages) => {
       setConnectionState('connected');
 
-      const messages = scenario === 'quali' ? buildQualiMockMessages(tick++) : buildMockMessages(tick++);
+      const messages = build(tick++);
       for (const message of messages) {
         routeMessage(
           message,
@@ -45,10 +47,18 @@ export function useMockTelemetry(enabled: boolean, scenario: MockScenario = 'rac
       }
     };
 
-    applyFrame();
-    const intervalId = window.setInterval(applyFrame, 250);
+    // Keep the sample sessions out of the live viewer's initial bundle.
+    void import('../mock/mockData').then(({ buildMockMessages, buildQualiMockMessages }) => {
+      if (disposed) return;
+      const build = scenario === 'quali' ? buildQualiMockMessages : buildMockMessages;
+      applyFrame(build);
+      intervalId = window.setInterval(() => applyFrame(build), 250);
+    }).catch((cause) => {
+      if (!disposed) setLoadError(cause instanceof Error ? cause : new Error('Mock telemetry unavailable'));
+    });
 
     return () => {
+      disposed = true;
       window.clearInterval(intervalId);
       pendingPitwallRef.current = null;
       if (pitwallRafRef.current) {
@@ -57,4 +67,6 @@ export function useMockTelemetry(enabled: boolean, scenario: MockScenario = 'rac
       }
     };
   }, [addRaceControlNotification, enabled, scenario, setConnectionState, setPitwallState, setRaceResult]);
+
+  if (enabled && loadError) throw loadError;
 }

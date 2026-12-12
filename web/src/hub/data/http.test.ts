@@ -48,13 +48,24 @@ describe('OwnHubDataSource.getOverview', () => {
     const o = await new OwnHubDataSource().getOverview();
     expect(o.recentSessions).toEqual([]);
     expect(o.verifiedSessions).toBe(0);
+    expect(o.localStatus).toBeUndefined();
   });
 
-  it('returns the empty overview and warns on a non-ok response', async () => {
+  it('distinguishes an HTML app fallback and malformed local data from an empty archive', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('<!DOCTYPE html>', { headers: { 'content-type': 'text/html' } }))
+      .mockResolvedValueOnce(okResponse({ recentSessions: [] })));
+    const service = new OwnHubDataSource();
+    expect((await service.getOverview()).localStatus).toBe('offline');
+    expect((await service.getOverview()).localStatus).toBe('error');
+  });
+
+  it('marks a server error on a non-ok response', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 500 } as unknown as Response));
     const o = await new OwnHubDataSource().getOverview();
     expect(o.recentSessions).toEqual([]);
+    expect(o.localStatus).toBe('error');
     expect(warn).toHaveBeenCalled();
   });
 
@@ -63,6 +74,7 @@ describe('OwnHubDataSource.getOverview', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
     const o = await new OwnHubDataSource().getOverview();
     expect(o.recentSessions).toEqual([]);
+    expect(o.localStatus).toBe('offline');
     expect(warn).toHaveBeenCalled();
   });
 });

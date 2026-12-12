@@ -28,7 +28,7 @@ async function runBrowser() {
       '--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0',
       '--autoplay-policy=no-user-gesture-required',
       `--user-data-dir=${profile}`, 'about:blank',
-    ], { stdio: ['ignore', 'ignore', 'pipe'] });
+    ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     chrome.once('error', reject);
     chrome.once('exit', (code) => reject(new Error(`Chrome exited before startup: ${code}`)));
     let output = '';
@@ -75,13 +75,26 @@ async function runBrowser() {
   await call('Page.navigate', { url: `${server.resolvedUrls.local[0]}__webrtc-test` });
   await loaded;
   const suites = process.argv.slice(2);
-  for (const suite of suites.length ? suites : ['/src/hooks/useWebRTCDataChannel.browser.tsx', '/src/components/archiveRemote.browser.tsx', '/src/intercom/runtime.browser.ts', '/src/views/qualifying/qualifying.browser.tsx']) {
-    const result = await call('Runtime.evaluate', {
-      expression: `import(${JSON.stringify(suite)}).then(m => m.run())`,
-      awaitPromise: true, returnByValue: true,
-    });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-    console.log(result.result.value);
+  for (const suite of suites.length ? suites : ['/src/hooks/useWebRTCDataChannel.browser.tsx', '/src/components/archiveRemote.browser.tsx', '/src/intercom/runtime.browser.ts', '/src/views/qualifying/qualifying.browser.tsx', '/src/views/telemetry.browser.tsx', '/src/shell/actions.browser.tsx']) {
+    const evaluate = async (expression) => {
+      const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+      return result.result.value;
+    };
+    const module = `import(${JSON.stringify(suite)})`;
+    const sizes = await evaluate(`${module}.then(m => m.viewports)`);
+    if (Array.isArray(sizes)) {
+      try {
+        for (const [width, height] of sizes) {
+          await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+          console.log(await evaluate(`${module}.then(m => m.run())`));
+        }
+      } finally {
+        await call('Emulation.clearDeviceMetricsOverride');
+      }
+    } else {
+      console.log(await evaluate(`${module}.then(m => m.run())`));
+    }
   }
 }
 
@@ -104,5 +117,5 @@ try {
   }
   await server.close();
   // Chrome helpers can finish their final profile writes just after browser exit.
-  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

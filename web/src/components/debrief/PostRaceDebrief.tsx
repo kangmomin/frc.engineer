@@ -1,4 +1,6 @@
-import { useEffect, useMemo, type CSSProperties } from 'react';
+import { useMemo, type CSSProperties } from 'react';
+import { ModalDialog } from '../../ui/ModalDialog';
+import { qualifyingCutoff, resultState } from './resultState';
 import { getTyreColor } from '../../constants/tyreCompounds';
 import { resolveSummarySchema } from '../../types/telemetry';
 import type { RaceControlNotification, RaceSummary } from '../../types/telemetry';
@@ -89,22 +91,13 @@ function getTimelineTone(notification: RaceControlNotification): string {
 export function PostRaceDebrief({
   result,
   onClose,
-  eyebrow = 'Post-Race Debrief',
+  eyebrow,
   closeLabel = 'Return To Live',
 }: PostRaceDebriefProps) {
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
-
+  const state = resultState(result.session.sessionType, result.player.finalPosition, result.detail?.finalizeTrigger, result.player.resultStatus);
+  const cutoff = state.quali ? qualifyingCutoff(result) : null;
   const sortedDrivers = useMemo(
-    () => [...result.drivers].sort((a, b) => a.position - b.position),
+    () => result.drivers.filter((driver) => driver.position > 0).sort((a, b) => a.position - b.position),
     [result.drivers],
   );
   const leaders = sortedDrivers.slice(0, 5);
@@ -119,7 +112,6 @@ export function PostRaceDebrief({
   const issues = detail?.events ?? [];
   const stints = result.player.stints ?? [];
   const lastStint = stints.length > 0 ? stints[stints.length - 1] : undefined;
-  const totalStintLaps = stints.reduce((sum, stint) => sum + stint.laps, 0);
   const timeline = result.debrief?.timeline ?? [];
   const playerPosition = result.player.finalPosition;
   const playerName = result.player.name || 'Driver';
@@ -130,22 +122,15 @@ export function PostRaceDebrief({
     : (result.player.bestLapMs > 0 && result.player.bestLapMs === (result.highlights.fastestLapMs ?? 0) ? 'Session Best' : '--');
 
   return (
-    <div className={styles.overlay}>
-      <button
-        type="button"
-        className={styles.backdrop}
-        onClick={onClose}
-        aria-label="Close post-race debrief"
-      />
-      <section className={styles.panel} role="dialog" aria-modal="true" aria-labelledby="post-race-debrief-title">
+    <ModalDialog className={styles.overlay} onDismiss={onClose} labelledBy="post-race-debrief-title">
+      <section className={styles.panel} tabIndex={0} aria-labelledby="post-race-debrief-title">
         <header className={styles.header}>
           <div>
-            <p className={styles.eyebrow}>{eyebrow}</p>
             <h2 id="post-race-debrief-title" className={styles.title}>
-              {formatPosition(playerPosition)} · {playerName}
+              {state.label} · {state.place}{state.exited ? ' at exit' : ''} · {playerName}
             </h2>
             <p className={styles.subtitle}>
-              {result.track.trackName || 'Unknown Track'} · {result.session.sessionType || 'Race'} · Saved {result.savedAtLocal}
+              {eyebrow && <>{eyebrow} · </>}{result.track.trackName || 'Unknown Track'} · {result.session.sessionType || 'Race'} · Saved {result.savedAtLocal}
             </p>
           </div>
           <div className={styles.headerActions}>
@@ -169,11 +154,25 @@ export function PostRaceDebrief({
             </span>
           </article>
           <article className={styles.heroCard}>
-            <span className={styles.cardLabel}>Gap To Winner</span>
-            <strong className={styles.heroValue}>{formatGap(playerPosition, result.debrief?.gapToWinnerMs)}</strong>
-            <span className={styles.cardMeta}>
-              Winner: {winnerName}
-            </span>
+            {state.showGap ? (
+              <>
+                <span className={styles.cardLabel}>Gap To Winner</span>
+                <strong className={styles.heroValue}>{formatGap(playerPosition, result.debrief?.gapToWinnerMs)}</strong>
+                <span className={styles.cardMeta}>Winner · {winnerName}</span>
+              </>
+            ) : cutoff ? (
+              <>
+                <span className={styles.cardLabel}>Cutoff · P{cutoff.position}</span>
+                <strong className={styles.heroValue}>{formatLapTime(cutoff.time)}</strong>
+                <span className={styles.cardMeta}>Last advancing time</span>
+              </>
+            ) : (
+              <>
+                <span className={styles.cardLabel}>Completed laps</span>
+                <strong className={styles.heroValue}>{result.player.completedLaps}</strong>
+                <span className={styles.cardMeta}>{state.quali ? 'Including invalid laps' : state.label}</span>
+              </>
+            )}
           </article>
           <article className={styles.heroCard}>
             <span className={styles.cardLabel}>Fastest Lap Delta</span>
@@ -191,7 +190,7 @@ export function PostRaceDebrief({
 
         <div className={styles.metaRow}>
           {result.gameFormat ? <div className={styles.metaPill}>{result.gameFormat}</div> : null}
-          <div className={styles.metaPill}>Classified {result.debrief?.classifiedDrivers ?? result.drivers.length}</div>
+          <div className={styles.metaPill}>Drivers {sortedDrivers.length}</div>
           <div className={styles.metaPill}>Weather {result.session.weather || '--'}</div>
           <div className={styles.metaPill}>Track {formatTemperature(result.session.trackTemp)}</div>
           <div className={styles.metaPill}>Air {formatTemperature(result.session.airTemp)}</div>
@@ -202,8 +201,8 @@ export function PostRaceDebrief({
           <div className={styles.primaryColumn}>
             <section className={styles.sectionCard}>
               <div className={styles.sectionHeader}>
-                <h3>Classification Snapshot</h3>
-                <span>Top 5 finishers</span>
+                <h3>{state.quali ? 'Qualifying order' : state.settled ? 'Race result' : 'Last recorded order'}</h3>
+                <span>Top {leaders.length}</span>
               </div>
               <div className={styles.leaderboard}>
                 {leaders.map((driver) => (
@@ -248,7 +247,7 @@ export function PostRaceDebrief({
                   ))}
                 </div>
               ) : (
-                <p className={styles.emptyState}>No race control timeline was captured for this finish.</p>
+                <p className={styles.emptyState}>No race control events recorded.</p>
               )}
             </section>
           </div>
@@ -257,7 +256,7 @@ export function PostRaceDebrief({
             <section className={styles.sectionCard}>
               <div className={styles.sectionHeader}>
                 <h3>Stints</h3>
-                <span>{totalStintLaps || result.player.completedLaps} laps</span>
+                <span>{result.player.completedLaps} laps</span>
               </div>
               {stints.length > 0 ? (
                 <div className={styles.stints}>
@@ -462,6 +461,6 @@ export function PostRaceDebrief({
           </div>
         ) : null}
       </section>
-    </div>
+    </ModalDialog>
   );
 }

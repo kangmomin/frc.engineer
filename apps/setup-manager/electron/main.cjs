@@ -3,6 +3,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
+const { createSettingsStore } = require('./settings-store.cjs');
 const { stopSenderProcess } = require('./sender-lifecycle.cjs');
 const { createStartupErrorParser, describeSenderCrash, describeStartupError } = require('./sender-startup-error.cjs');
 const {
@@ -31,46 +32,14 @@ let trustedRendererWebContentsId = null;
 // ─── Persistent settings (survives app updates) ───
 const settingsPath = path.join(app.getPath('userData'), 'user-settings.json');
 
-function readSettings() {
-  try {
-    return JSON.parse(fs.readFileSync(settingsPath, 'utf-8'));
-  } catch (error) {
-    // 파일 없음(첫 실행)은 정상 — 빈 설정으로 시작
-    if (error && error.code === 'ENOENT') {
-      return {};
-    }
-    // 파싱 실패 등은 손상 가능성 — 백업으로 복구 시도
-    console.warn('[settings] Failed to read settings, trying backup:', error.message);
-    try {
-      return JSON.parse(fs.readFileSync(settingsPath + '.bak', 'utf-8'));
-    } catch {
-      return {};
-    }
-  }
-}
-
-function writeSettings(data) {
-  // tmp 에 쓰고 rename 으로 원자적 교체 — 쓰기 도중 크래시로 설정이 깨지는 것을 방지
-  const tmpPath = settingsPath + '.tmp';
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-  try {
-    if (fs.existsSync(settingsPath)) {
-      fs.copyFileSync(settingsPath, settingsPath + '.bak');
-    }
-  } catch {
-    // 백업 실패는 치명적이지 않음
-  }
-  fs.renameSync(tmpPath, settingsPath);
-}
+const { readSettings, updateSettings } = createSettingsStore(settingsPath, fs);
 
 ipcMain.handle('get-setting', (_event, key) => {
   return readSettings()[key] ?? null;
 });
 
 ipcMain.handle('set-setting', (_event, key, value) => {
-  const data = readSettings();
-  data[key] = value;
-  writeSettings(data);
+  updateSettings((data) => { data[key] = value; });
 });
 
 ipcMain.handle('get-all-settings', () => {
@@ -86,11 +55,9 @@ ipcMain.handle('get-intercom-bridge-token', (event) => {
 });
 
 ipcMain.handle('set-overlay-hotkeys', (_event, hotkeys) => {
-  const result = registerOverlayHotkeys(hotkeys || {});
-  const data = readSettings();
-  data[OVERLAY_HOTKEYS_KEY] = result.hotkeys;
-  writeSettings(data);
-  return result;
+  const normalized = normalizeOverlayHotkeys(hotkeys);
+  updateSettings((data) => { data[OVERLAY_HOTKEYS_KEY] = normalized; });
+  return registerOverlayHotkeys(normalized);
 });
 
 ipcMain.handle('get-overlay-hotkeys', () => {
@@ -216,13 +183,17 @@ function unregisterOverlayHotkeys() {
   registeredOverlayHotkeys = {};
 }
 
-function registerOverlayHotkeys(hotkeys) {
-  const normalizedHotkeys = {
+function normalizeOverlayHotkeys(hotkeys) {
+  return {
     radar: normalizeHotkeyValue(hotkeys?.radar),
     weather: normalizeHotkeyValue(hotkeys?.weather),
     strategy: normalizeHotkeyValue(hotkeys?.strategy),
     radio: normalizeHotkeyValue(hotkeys?.radio),
   };
+}
+
+function registerOverlayHotkeys(hotkeys) {
+  const normalizedHotkeys = normalizeOverlayHotkeys(hotkeys);
   const errors = [];
   const seenAccelerators = new Map();
 
@@ -485,7 +456,14 @@ function startSender() {
     console.error('[sender] Startup error:', JSON.stringify(error));
     void showSenderAlert(describeStartupError(error));
   }));
-  proc.on('error', err => console.error('[sender] Failed to start:', err.message));
+  proc.on('error', (err) => {
+    console.error('[sender] Process error:', err.message);
+    // A failed spawn has no PID and may never emit exit. A live child can
+    // also raise error (e.g. failed kill); only its exit may free the slot.
+    if (proc.pid || senderProcess !== proc) return;
+    senderProcess = null;
+    handleSenderExit(err.code || null, null, Date.now() - startedAt);
+  });
   proc.on('exit', (code, signal) => {
     console.log(`[sender] Exited: code=${code} signal=${signal}`);
     if (senderProcess !== proc) return;
@@ -632,9 +610,7 @@ function readUpdateFailures(version) {
 function recordUpdateFailure(version) {
   const count = readUpdateFailures(version) + 1;
   try {
-    const data = readSettings();
-    data[UPDATE_FAILURES_KEY] = { version, count };
-    writeSettings(data);
+    updateSettings((data) => { data[UPDATE_FAILURES_KEY] = { version, count }; });
   } catch (error) {
     console.error('[updater] Failed to persist failure count:', error.message);
   }
@@ -648,9 +624,8 @@ function clearUpdateFailuresIfInstalled() {
   if (!record || record.version !== app.getVersion()) {
     return;
   }
-  delete data[UPDATE_FAILURES_KEY];
   try {
-    writeSettings(data);
+    updateSettings((settings) => { delete settings[UPDATE_FAILURES_KEY]; });
   } catch (error) {
     console.error('[updater] Failed to clear failure count:', error.message);
   }
@@ -717,7 +692,7 @@ function setupAutoUpdater(win) {
       return;
     }
     // 설치 결과는 알 수 없으므로(위 recordUpdateFailure 주석 참조) 시도 직전에 카운트한다.
-    // writeSettings 는 동기라 곧바로 이어지는 app.quit() 이후에도 남는다.
+    // updateSettings 는 동기라 곧바로 이어지는 app.quit() 이후에도 남는다.
     recordUpdateFailure(version);
     // quitAndInstall 이 종료 없이 반환되는 경로(BaseUpdater.install → false)를 대비한 워치독
     setTimeout(() => {

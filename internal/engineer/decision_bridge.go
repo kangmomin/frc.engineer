@@ -1,7 +1,6 @@
 package engineer
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -127,15 +126,19 @@ func (e *Engine) startEnforceDecisionLocked() {
 		return
 	}
 	e.decisionBusy = true
+	session := e.sessionCtx
 	client, threshold := e.decider, e.settings.Decision.SpeakThreshold
 	c := item.call
 	state := speakState(c, e.last, e.q.history, e.cfg.Now())
 	go func() {
 		start := time.Now()
-		resp, err := client.Ask(context.Background(), state, speakQuestions)
+		resp, err := client.Ask(session, state, speakQuestions)
 		e.mu.Lock()
 		defer e.signal()
 		defer e.mu.Unlock()
+		if session.Err() != nil {
+			return
+		}
 		e.decisionBusy = false
 		rec := DecisionRecord{At: e.cfg.Now(), Mode: string(decision.ModeEnforce), Kind: "speak", CallKey: c.Key,
 			Category: string(c.Category), RulePriority: int(c.Priority), Input: c.Text, RuleAction: "released",
@@ -178,13 +181,17 @@ func (e *Engine) startShadowDecisionLocked(c Call) {
 		return
 	}
 	e.decisionBusy = true
+	session := e.sessionCtx
 	client := e.decider
 	state := speakState(c, e.last, e.q.history[:max(len(e.q.history)-1, 0)], c.ReleasedAt)
 	go func() {
 		start := time.Now()
-		resp, err := client.Ask(context.Background(), state, speakQuestions)
+		resp, err := client.Ask(session, state, speakQuestions)
 		e.mu.Lock()
 		defer e.mu.Unlock()
+		if session.Err() != nil {
+			return
+		}
 		e.decisionBusy = false
 		rec := DecisionRecord{At: e.cfg.Now(), Mode: string(decision.ModeShadow), Kind: "speak", CallKey: c.Key,
 			Category: string(c.Category), RulePriority: int(c.Priority), Input: c.Text, RuleAction: "released",

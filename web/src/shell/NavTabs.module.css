@@ -36,3 +36,77 @@
   color: #0c0c0d;
   cursor: default;
 }
+
+.menu {
+  position: relative;
+  display: flex;
+}
+
+.toggle {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  min-height: 30px;
+  background: transparent;
+  color: var(--text-primary);
+  border: none;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.dropdown {
+  position: absolute;
+  z-index: 15;
+  top: calc(100% + 9px);
+  left: -4px;
+  display: grid;
+  width: min(224px, calc(100vw - 48px));
+  background: #202326;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 40%);
+  border-radius: 12px;
+  padding: 6px;
+}
+
+.dropdown button {
+  min-height: 44px;
+  padding: 8px 12px;
+  text-align: left;
+  font: 600 14px var(--font-body);
+  color: var(--text-primary);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.dropdown button:hover,
+.dropdown button:focus-visible,
+.toggle:hover,
+.toggle[aria-expanded="true"] {
+  background: #333c40;
+  color: var(--accent);
+}
+
+.tabs button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (max-width: 700px), (pointer: coarse) {
+  .toggle { width: 44px; min-height: 44px; }
+  .tab { padding-inline: clamp(5px, 2vw, 10px); letter-spacing: 0.025em; }
+}
+
+@media (max-width: 1150px) {
+  .tab { padding-inline: 7px; letter-spacing: .035em; }
+}
+
+@media (max-width: 679px) {
+  .tabs { width: 100%; }
+  .tab { flex: auto; }
+  .toggle { width: 44px; min-height: 44px; }
+}
+
+@media (max-width: 370px) {
+  .tab { padding-inline: 4px; }
+}

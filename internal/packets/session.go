@@ -44,6 +44,7 @@ type PacketSessionData struct {
 	WeatherForecastSamples    [64]WeatherForecastSample
 	SessionTimeLeft           uint16 // Time left in session (seconds)
 	SessionDuration           uint16 // Session duration (seconds)
+	GamePaused                bool   // network game pause flag
 	PitStopWindowIdealLap     uint8
 	PitStopWindowLatestLap    uint8
 	PitStopRejoinPosition     uint8
@@ -68,8 +69,9 @@ const (
 	sessionTypeOffset                   = PacketHeaderSize + 6 // 35
 	sessionTrackIDOffset                = PacketHeaderSize + 7 // 36
 	sessionFormulaOffset                = PacketHeaderSize + 8
-	sessionTimeLeftOffset               = PacketHeaderSize + 9             // 38-39
-	sessionDurationOffset               = PacketHeaderSize + 11            // 40-41
+	sessionTimeLeftOffset               = PacketHeaderSize + 9  // 38-39
+	sessionDurationOffset               = PacketHeaderSize + 11 // 40-41
+	sessionPausedOffset                 = PacketHeaderSize + 14
 	sessionNumMarshalZonesOffset        = PacketHeaderSize + 18            // 47
 	sessionMarshalZonesOffset           = PacketHeaderSize + 19            // 48 (21 zones × 5 bytes each)
 	marshalZoneSize                     = 5                                // float32 + int8
@@ -170,6 +172,7 @@ func ParseSessionPacket(data []byte, header *PacketHeader) (*PacketSessionData, 
 		Formula:          data[sessionFormulaOffset],
 		SessionTimeLeft:  binary.LittleEndian.Uint16(data[sessionTimeLeftOffset:]),
 		SessionDuration:  binary.LittleEndian.Uint16(data[sessionDurationOffset:]),
+		GamePaused:       data[sessionPausedOffset] == 1,
 		NumMarshalZones:  data[sessionNumMarshalZonesOffset],
 		SafetyCarStatus:  data[sessionSafetyCarStatusOffset],
 	}

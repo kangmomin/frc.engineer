@@ -1,5 +1,7 @@
 import type { Ref } from "react";
 
+import { UploadRecovery } from "./UploadRecovery";
+
 import type { SenderSettings } from "../hooks/useSenderSettings";
 import { formatLapTime, formatSenderStorageModeLabel, formatTrackTemp } from "../lib/format";
 import type { SenderPlayer, SenderSession, SenderStatus, SenderStorageMode } from "../lib/senderTypes";
@@ -109,88 +111,105 @@ export function SenderSection({
           </Notice>
         ) : null}
 
-        <Grid cols={3}>
-          <Field label="UDP Port">
-            <TextInput ref={udpPortInputRef} value={config.udpPort} inputMode="numeric" onChange={(event) => settings.update({ udpPort: event.target.value })} />
-          </Field>
-          <Field label="Room Name">
-            <TextInput value={config.roomName} onChange={(event) => settings.update({ roomName: event.target.value })} />
-          </Field>
-          <Field label="Room Password">
-            <TextInput type="password" value={config.roomPassword} onChange={(event) => settings.update({ roomPassword: event.target.value })} />
-          </Field>
-        </Grid>
+        {config ? (
+          <fieldset disabled={!settings.canEdit} style={{ margin: 0, padding: 0, border: 0, minWidth: 0, display: "grid", gap: 14 }}>
+            <Grid cols={3}>
+              <Field label="UDP Port">
+                <TextInput ref={udpPortInputRef} value={config.udpPort} inputMode="numeric" onChange={(event) => settings.update({ udpPort: event.target.value })} />
+              </Field>
+              <Field label="Room Name">
+                <TextInput value={config.roomName} onChange={(event) => settings.update({ roomName: event.target.value })} />
+              </Field>
+              <Field label="Room Password">
+                <TextInput type="password" value={config.roomPassword} onChange={(event) => settings.update({ roomPassword: event.target.value })} />
+              </Field>
+            </Grid>
 
-        <Row>
-          <Check boxed checked={config.saveFiles} onChange={(value) => settings.update({ saveFiles: value })}>
-            Save Files
-          </Check>
-          <Check boxed checked={config.trackRecording} onChange={settings.setTrackRecording}>
-            Track Recording
-          </Check>
-        </Row>
+            <Row>
+              <Check boxed checked={config.saveFiles} onChange={(value) => settings.update({ saveFiles: value })}>
+                Save Files
+              </Check>
+              <Check boxed checked={config.trackRecording} onChange={settings.setTrackRecording}>
+                Track Recording
+              </Check>
+            </Row>
 
-        <Card title="Save File Mode">
-          <Hint>Choose what gets persisted when file saving is enabled.</Hint>
-          <Grid cols={3}>
-            {STORAGE_MODE_OPTIONS.map((option) => (
-              <OptionButton
-                key={option.value}
-                selected={config.dataStorageMode === option.value}
-                disabled={!config.saveFiles}
-                title={option.label}
-                onClick={() => settings.update({ dataStorageMode: option.value })}
-              >
-                <span style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--t2)" }}>{option.description}</span>
-              </OptionButton>
-            ))}
-          </Grid>
-          {!config.saveFiles ? <Hint>File saving is currently off. Re-enable Save Files to persist the selected mode.</Hint> : null}
-        </Card>
+            <Card title="Save File Mode">
+              <Hint>Choose what gets persisted when file saving is enabled.</Hint>
+              <Grid cols={3}>
+                {STORAGE_MODE_OPTIONS.map((option) => (
+                  <OptionButton
+                    key={option.value}
+                    selected={config.dataStorageMode === option.value}
+                    disabled={!config.saveFiles}
+                    title={option.label}
+                    onClick={() => settings.update({ dataStorageMode: option.value })}
+                  >
+                    <span style={{ fontSize: 11.5, lineHeight: 1.5, color: "var(--t2)" }}>{option.description}</span>
+                  </OptionButton>
+                ))}
+              </Grid>
+              {!config.saveFiles ? <Hint>File saving is currently off. Re-enable Save Files to persist the selected mode.</Hint> : null}
+            </Card>
+
+            <Card title="Forward Targets" aside={<Button size="sm" variant="ghost" onClick={settings.addForwardTarget}>Add Target</Button>}>
+              <Hint>Optional UDP forward destinations for local tools or telemetry mirrors.</Hint>
+              {config.forwardTargets.length ? (
+                config.forwardTargets.map((target, index) => (
+                  <Grid key={`forward-target-${index}`} cols="minmax(0, 1fr) 96px auto auto">
+                    <TextInput value={target.host} placeholder="Host" aria-label={`Forward target ${index + 1} host`} onChange={(event) => settings.updateForwardTarget(index, { host: event.target.value })} />
+                    <TextInput value={target.port} placeholder="Port" inputMode="numeric" aria-label={`Forward target ${index + 1} port`} onChange={(event) => settings.updateForwardTarget(index, { port: event.target.value })} />
+                    <Check boxed checked={target.enabled} onChange={(value) => settings.updateForwardTarget(index, { enabled: value })}>
+                      Enabled
+                    </Check>
+                    <Button size="sm" variant="ghost" onClick={() => settings.removeForwardTarget(index)}>
+                      Remove
+                    </Button>
+                  </Grid>
+                ))
+              ) : (
+                <Hint>No forward targets configured.</Hint>
+              )}
+            </Card>
+          </fieldset>
+        ) : (
+          <div role="status">
+            {settings.loadError ? (
+              <Notice tone="error">{settings.loadError} Retrying automatically.</Notice>
+            ) : (
+              <Hint>{settings.loading ? "Loading current sender settings…" : "Waiting for Sender to reconnect…"}</Hint>
+            )}
+          </div>
+        )}
+
+        <Spread>
+          <Hint>{config ? "Changes apply to the embedded sender when saved." : "Saving is unavailable until settings have loaded."}</Hint>
+          <Row>
+            {settings.loadError ? <Button variant="ghost" onClick={settings.retry}>Retry</Button> : null}
+            <Button variant="go" onClick={() => void settings.save()} disabled={!settings.canEdit} busy={settings.saving}>
+              {settings.saving ? "Saving" : settings.overwriteFilename ? "Save & Overwrite" : "Save Settings"}
+            </Button>
+          </Row>
+        </Spread>
 
         <Card title="Storage Location" aside={<Badge color={storageInfo.usingCustom ? "var(--accInk)" : undefined}>{storageInfo.usingCustom ? "Custom folder" : "Default folder"}</Badge>}>
           <Hint>Logs, packet captures, race archives, and recorded track data are written under this folder.</Hint>
           <TextInput value={storageInfo.effective || "Default app folder"} readOnly aria-label="Storage location" />
           <Row>
-            <Button onClick={() => void settings.chooseStorageRoot()} disabled={settings.changingStorage} busy={settings.changingStorage}>
+            <Button onClick={() => void settings.chooseStorageRoot()} disabled={settings.saving || settings.changingStorage} busy={settings.changingStorage}>
               {settings.changingStorage ? "Applying" : "Browse"}
             </Button>
-            <Button variant="ghost" onClick={() => void settings.resetStorageRoot()} disabled={settings.changingStorage || !storageInfo.usingCustom}>
+            <Button variant="ghost" onClick={() => void settings.resetStorageRoot()} disabled={settings.saving || settings.changingStorage || !storageInfo.usingCustom}>
               Use Default
             </Button>
-            <Button variant="ghost" onClick={() => void settings.restartSender()} disabled={settings.changingStorage || !settings.canRestart}>
+            <Button variant="ghost" onClick={() => void settings.restartSender()} disabled={settings.saving || settings.changingStorage || !settings.canRestart}>
               Restart Sender
             </Button>
           </Row>
         </Card>
-
-        <Card title="Forward Targets" aside={<Button size="sm" variant="ghost" onClick={settings.addForwardTarget}>Add Target</Button>}>
-          <Hint>Optional UDP forward destinations for local tools or telemetry mirrors.</Hint>
-          {config.forwardTargets.length ? (
-            config.forwardTargets.map((target, index) => (
-              <Grid key={`forward-target-${index}`} cols="minmax(0, 1fr) 96px auto auto">
-                <TextInput value={target.host} placeholder="Host" aria-label={`Forward target ${index + 1} host`} onChange={(event) => settings.updateForwardTarget(index, { host: event.target.value })} />
-                <TextInput value={target.port} placeholder="Port" inputMode="numeric" aria-label={`Forward target ${index + 1} port`} onChange={(event) => settings.updateForwardTarget(index, { port: event.target.value })} />
-                <Check boxed checked={target.enabled} onChange={(value) => settings.updateForwardTarget(index, { enabled: value })}>
-                  Enabled
-                </Check>
-                <Button size="sm" variant="ghost" onClick={() => settings.removeForwardTarget(index)}>
-                  Remove
-                </Button>
-              </Grid>
-            ))
-          ) : (
-            <Hint>No forward targets configured.</Hint>
-          )}
-        </Card>
-
-        <Spread>
-          <Hint>{settings.loading ? "Loading current sender settings…" : "Changes apply to the embedded sender when saved."}</Hint>
-          <Button variant="go" onClick={() => void settings.save()} disabled={settings.saving || settings.loading} busy={settings.saving}>
-            {settings.saving ? "Saving" : settings.overwriteFilename ? "Save & Overwrite" : "Save Settings"}
-          </Button>
-        </Spread>
       </Panel>
+
+      {config && <UploadRecovery key={JSON.stringify([settings.endpoint, storageInfo.effective])} endpoint={settings.endpoint} />}
 
       <Panel title="Room & Sharing" detail={`${typeof senderStatus?.connectedEngineers === "number" ? senderStatus.connectedEngineers : 0} engineers connected`}>
         <Grid cols={3}>

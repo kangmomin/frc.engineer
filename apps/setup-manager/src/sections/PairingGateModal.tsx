@@ -44,7 +44,7 @@ export function PairingGateModal({
   };
 
   return (
-    <Modal zIndex={20000}>
+    <Modal label="디바이스 페어링">
       <Panel title="디바이스 페어링" detail="Driver Pack을 사용하려면 PitHub 계정과 기기 페어링이 필요합니다.">
         <ol style={{ paddingLeft: 18, fontSize: 12.5, lineHeight: 1.8, color: "var(--t2)" }}>
           <li>

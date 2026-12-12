@@ -4,19 +4,31 @@ import { INTERCOM_HELP } from '../../intercom/help';
 import { useEngineerIntercom } from '../../hooks/useEngineerIntercom';
 import styles from './IntercomDock.module.css';
 
+function readPreference(key: string) {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function savePreference(key: string, value: string) {
+  try { localStorage.setItem(key, value); } catch { /* In-memory controls still work. */ }
+}
+
 interface Props {
   transport: IntercomSignalingAdapter;
 }
 
 export function IntercomDock({ transport }: Props) {
   const { runtime, state, devices } = useEngineerIntercom(transport);
-  const [collapsed, setCollapsed] = useState(false);
-  const [displayName, setDisplayName] = useState(() => localStorage.getItem('frc_intercom_display_name') || 'Engineer');
+  const [collapsed, setCollapsed] = useState(() => readPreference('frc_intercom_expanded') !== 'true');
+  const toggleDock = () => {
+    savePreference('frc_intercom_expanded', String(collapsed));
+    setCollapsed(!collapsed);
+  };
+  const [displayName, setDisplayName] = useState(() => readPreference('frc_intercom_display_name') || 'Engineer');
   const [groupCode, setGroupCode] = useState('');
   const [password, setPassword] = useState('');
   const [chiefCode, setChiefCode] = useState('');
   const [role, setRole] = useState<Extract<IntercomRole, 'engineer' | 'chief'>>('engineer');
-  const [deviceId, setDeviceId] = useState(() => localStorage.getItem('frc_intercom_device_id') || '');
+  const [deviceId, setDeviceId] = useState(() => readPreference('frc_intercom_device_id') || '');
   const [, renderVolume] = useState(0);
   const drivers = useMemo(
     () => state.snapshot?.participants.filter((participant) => participant.role === 'driver' && participant.online) ?? [],
@@ -29,8 +41,8 @@ export function IntercomDock({ transport }: Props) {
     : state.status === 'unavailable' ? 'Unavailable' : state.status;
 
   const join = () => {
-    localStorage.setItem('frc_intercom_display_name', displayName.trim());
-    if (deviceId) localStorage.setItem('frc_intercom_device_id', deviceId);
+    savePreference('frc_intercom_display_name', displayName.trim());
+    if (deviceId) savePreference('frc_intercom_device_id', deviceId);
     void runtime.join({
       groupCode: groupCode.trim(),
       password,
@@ -50,8 +62,8 @@ export function IntercomDock({ transport }: Props) {
   };
 
   return (
-    <aside className={styles.dock} aria-label="Pitwall intercom">
-      <button className={styles.header} onClick={() => setCollapsed((value) => !value)} aria-expanded={!collapsed}>
+    <aside className={styles.dock} data-collapsed={collapsed} aria-label="Pitwall intercom">
+      <button className={styles.header} onClick={toggleDock} aria-expanded={!collapsed}>
         <span className={styles.title}>
           <span className={`${styles.indicator} ${state.status === 'joined' ? styles.indicatorLive : ''}`} />
           PITWALL INTERCOM
@@ -154,7 +166,7 @@ export function IntercomDock({ transport }: Props) {
                   onChange={(event) => {
                     const next = event.target.value;
                     setDeviceId(next);
-                    localStorage.setItem('frc_intercom_device_id', next);
+                    savePreference('frc_intercom_device_id', next);
                     void runtime.retryMicrophone(next);
                   }}
                 >

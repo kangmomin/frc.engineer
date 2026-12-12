@@ -90,19 +90,31 @@ export function useEngineerRadio(senderUrl: string, intercom: IntercomRuntimeSta
     let source: EventSource | null = null;
     let timer: number | undefined;
     const base = senderUrl.replace(/\/+$/, "");
+    const reset = () => {
+      queue?.clear();
+      setCalls([]);
+    };
     const connect = () => {
       if (closed) return;
-      source = new EventSource(`${base}/api/radio/stream`);
-      source.addEventListener("hello", (event) => {
+      const stream = new EventSource(`${base}/api/radio/stream`);
+      source = stream;
+      stream.addEventListener("reset", () => {
+        if (source === stream) reset();
+      });
+      stream.addEventListener("hello", (event) => {
+        if (source !== stream) return;
+        reset();
         setStatus("live");
         try {
-          const hello = JSON.parse((event as MessageEvent).data) as { language?: string };
+          const hello = JSON.parse((event as MessageEvent).data) as { language?: string; active?: RadioCall[] };
+          if (Array.isArray(hello.active)) setCalls(hello.active.slice(0, RECENT_LIMIT));
           setLanguage(hello.language === "en" ? "en" : "ko");
         } catch {
           // keep the previous language
         }
       });
-      source.addEventListener("call", (event) => {
+      stream.addEventListener("call", (event) => {
+        if (source !== stream) return;
         let call: RadioCall;
         try {
           call = JSON.parse((event as MessageEvent).data) as RadioCall;
@@ -112,8 +124,11 @@ export function useEngineerRadio(senderUrl: string, intercom: IntercomRuntimeSta
         setCalls((current) => [call, ...current.filter((c) => c.id !== call.id)].slice(0, RECENT_LIMIT));
         if (prefsRef.current.enabled) queue?.push(call);
       });
-      source.onerror = () => {
-        source?.close();
+      stream.onerror = () => {
+        if (source !== stream) return;
+        stream.close();
+        source = null;
+        reset();
         setStatus("reconnecting");
         timer = window.setTimeout(connect, RECONNECT_MS);
       };
@@ -124,10 +139,10 @@ export function useEngineerRadio(senderUrl: string, intercom: IntercomRuntimeSta
       closed = true;
       window.clearTimeout(timer);
       source?.close();
+      source = null;
+      queue?.clear();
     };
   }, [senderUrl, queue]);
-
-  useEffect(() => () => queue?.clear(), [queue]);
 
   const setPrefs = useCallback((next: Partial<RadioVoicePrefs>) => {
     setPrefsState((current) => {

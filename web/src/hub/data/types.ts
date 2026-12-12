@@ -30,6 +30,7 @@ export interface HubLedgerEntry {
 // backend source (season rank, credits earned, setups sold, pace trend) were
 // removed rather than mocked.
 export interface HubOverview {
+  localStatus?: 'loading' | 'offline' | 'error';
   verifiedSessions: number;
   verifiedSessionsDelta: number; // this week
   seasonBestMs: number;
@@ -37,9 +38,7 @@ export interface HubOverview {
   recentSessions: HubSession[];
 }
 
-// EMPTY_OVERVIEW is the honest zero-state: no local sessions yet, or no backend
-// reachable (Vercel standalone). Screens render explicit empty states from it
-// rather than falling back to demo data.
+// Zero sessions from the local service. Unknown totals carry a localStatus.
 export const EMPTY_OVERVIEW: HubOverview = {
   verifiedSessions: 0,
   verifiedSessionsDelta: 0,
@@ -81,7 +80,7 @@ export interface HubRankings {
  * summary, served by the local desktop server (/api/hub/overview).
  */
 export interface HubDataSource {
-  getOverview(): Promise<HubOverview>;
+  getOverview(signal?: AbortSignal): Promise<HubOverview>;
 }
 
 // Paginated platform records. Nullable fields remain unavailable in the UI.

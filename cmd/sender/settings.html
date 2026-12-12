@@ -3,14 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>F1 Sender Settings</title>
-<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
+<title>Minmo Driver Pack · Sender Settings</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
     background: #050505;
     color: #e0e0e0;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-weight: 500;
     min-height: 100vh;
     display: flex;
@@ -21,7 +20,7 @@
   .container { width: 100%; max-width: 680px; }
 
   h1 {
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 1.3rem;
     color: #00d2ff;
     text-transform: uppercase;
@@ -38,9 +37,9 @@
     margin-bottom: 16px;
   }
   .section-title {
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 0.7rem;
-    color: #666;
+    color: #a1adb2;
     text-transform: uppercase;
     letter-spacing: 1.5px;
     margin-bottom: 16px;
@@ -48,7 +47,7 @@
 
   /* Status */
   .room-code {
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 2.4rem;
     font-weight: 700;
     color: #00d2ff;
@@ -77,6 +76,7 @@
     text-transform: uppercase;
     letter-spacing: 0.5px;
   }
+  .field select,
   .field input[type="number"],
   .field input[type="text"],
   .field input[type="password"] {
@@ -85,7 +85,7 @@
     border: 1px solid #333;
     border-radius: 4px;
     color: #e0e0e0;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 1.1rem;
     font-weight: 600;
     padding: 8px 12px;
@@ -97,6 +97,15 @@
   .field input[type="password"]:focus {
     border-color: #00d2ff;
   }
+
+  .field select { color-scheme: dark; font-size: 0.94rem; }
+  [lang="ko"] { word-break: keep-all; overflow-wrap: anywhere; }
+  #pendingMessage, .pendingNote { overflow-wrap: anywhere; color: #bac9cc; font-size: 0.9rem; line-height: 1.5; margin: 10px 0; }
+  #pendingPreview { margin-top: 8px; overflow-wrap: anywhere; font-size: 0.95rem; line-height: 1.5; }
+  #pendingConsent { width: 1rem; height: 1rem; vertical-align: text-bottom; accent-color: #00d2ff; }
+  .field #pendingConsentLabel { color: #dbe1e2; margin-block: 12px; text-transform: none; }
+  #pendingForm[hidden] { display: none; }
+  #pendingForm button:disabled, #pendingLoad:disabled { opacity: 0.6; cursor: default; }
 
   /* Toggle switch */
   .toggle-row {
@@ -110,7 +119,12 @@
     height: 24px;
     cursor: pointer;
   }
-  .toggle input { display: none; }
+  .toggle input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
+  .toggle input:focus-visible + .slider,
+  button:focus-visible, select:focus-visible, .field input:focus-visible, a:focus-visible {
+    outline: 2px solid #00d2ff;
+    outline-offset: 3px;
+  }
   .toggle .slider {
     position: absolute;
     inset: 0;
@@ -149,7 +163,7 @@
     font-weight: 600;
   }
   .tracks-count .loaded { color: #00d2ff; }
-  .tracks-count .total { color: #666; }
+  .tracks-count .total { color: #a1adb2; }
   .track-list {
     display: flex;
     flex-wrap: wrap;
@@ -175,7 +189,7 @@
   .hidden { display: none !important; }
   .track-recording-note {
     margin-top: 8px;
-    color: #6d6d6d;
+    color: #a1adb2;
     font-size: 0.82rem;
     line-height: 1.4;
   }
@@ -202,7 +216,7 @@
     margin-bottom: 12px;
   }
   .track-preview-title {
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 0.82rem;
     color: #cfefff;
     letter-spacing: 1px;
@@ -339,7 +353,7 @@
     border: 1px solid #333;
     border-radius: 4px;
     color: #e0e0e0;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 0.95rem;
     font-weight: 600;
     padding: 6px 8px;
@@ -370,7 +384,7 @@
     border: 1px dashed #333;
     border-radius: 4px;
     color: #888;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 0.85rem;
     padding: 8px;
     cursor: pointer;
@@ -379,7 +393,7 @@
   }
   .fwd-add:hover { border-color: #00d2ff; color: #00d2ff; }
   .fwd-empty {
-    color: #555;
+    color: #a1adb2;
     font-size: 0.85rem;
     text-align: center;
     padding: 8px;
@@ -394,7 +408,7 @@
     border: 1px solid #00d2ff;
     border-radius: 6px;
     color: #00d2ff;
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 0.85rem;
     text-transform: uppercase;
     letter-spacing: 2px;
@@ -417,7 +431,7 @@
     border: 1px solid #444;
     border-radius: 6px;
     color: #bbb;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 0.95rem;
     font-weight: 700;
     cursor: pointer;
@@ -465,7 +479,11 @@
     z-index: 1000;
   }
   .pair-modal-backdrop.show { display: flex; }
+  body:has(.pair-modal-backdrop.show) { overflow: hidden; }
   .pair-modal {
+    max-height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     width: 100%;
     max-width: 480px;
     background: #141414;
@@ -476,7 +494,7 @@
   }
   .pair-modal h2 {
     margin: 0 0 8px;
-    font-family: 'Orbitron', sans-serif;
+    font-family: 'Orbitron', system-ui, sans-serif;
     font-size: 1.2rem;
     color: #fff;
   }
@@ -511,13 +529,17 @@
     transition: opacity 0.2s;
   }
   .footer-links a:hover { opacity: 1; text-decoration: underline; }
-  .pair-modal .muted { color: #777; }
+  .pair-modal .muted { color: #a1adb2; }
   .pair-modal-error {
+    line-height: 1.6;
     min-height: 1em;
     margin-top: 10px;
-    color: #e74c3c;
+    color: #ff928b;
     font-size: 0.85rem;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
   }
+  .pair-modal-error:focus { outline: none; }
 
   .split-grid {
     display: grid;
@@ -525,7 +547,7 @@
     gap: 16px;
   }
   .subtle {
-    color: #777;
+    color: #a1adb2;
     font-size: 0.82rem;
     line-height: 1.4;
   }
@@ -592,7 +614,7 @@
     border: 1px solid #333;
     border-radius: 4px;
     color: #e0e0e0;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 1rem;
     font-weight: 600;
     padding: 8px 12px;
@@ -627,7 +649,7 @@
     border: 1px solid #3a3a3a;
     border-radius: 4px;
     color: #c6c6c6;
-    font-family: 'Rajdhani', sans-serif;
+    font-family: 'Rajdhani', system-ui, sans-serif;
     font-size: 0.84rem;
     font-weight: 700;
     padding: 8px 12px;
@@ -678,7 +700,7 @@
   .engineer-meta,
   .invite-note,
   .hotkey-note {
-    color: #7a7a7a;
+    color: #a1adb2;
     font-size: 0.8rem;
     line-height: 1.4;
   }
@@ -691,7 +713,7 @@
     border: 1px dashed #2c2c2c;
     border-radius: 6px;
     padding: 12px;
-    color: #6d6d6d;
+    color: #a1adb2;
     font-size: 0.86rem;
     text-align: center;
   }
@@ -733,7 +755,7 @@
     align-items: center;
     justify-content: center;
     padding: 14px;
-    color: #666;
+    color: #a1adb2;
     text-align: center;
     line-height: 1.5;
   }
@@ -783,7 +805,7 @@
 </style>
 </head>
 <body>
-<div class="container">
+<main class="container">
   <h1>Sender Settings</h1>
 
   <!-- Status -->
@@ -850,42 +872,46 @@
     </div>
   </div>
 
+  <div id="configMessage" role="status" class="section">
+    <span id="configStatus">Loading sender settings…</span>
+    <button id="configRetry" type="button" class="mini-btn" hidden>Retry</button>
+  </div>
   <div class="split-grid">
-    <div class="section">
+    <div class="section" data-sender-config inert>
       <div class="section-title">Overlay Control</div>
       <div class="overlay-state-row">
         <span class="stat-label">Current Layout</span>
         <div class="overlay-pills" id="overlayStatePills"></div>
       </div>
       <div class="preset-save-row">
-        <input type="text" id="presetName" maxlength="36" placeholder="Preset name">
+        <input type="text" id="presetName" aria-label="Preset name" maxlength="36" placeholder="Preset name">
         <button class="secondary-btn" id="savePresetBtn" type="button">Save Current Preset</button>
       </div>
       <div class="hotkey-note">Hotkeys work while this sender settings page is focused.</div>
       <div class="hotkey-grid" style="margin-top:12px;">
         <div class="hotkey-row">
-          <span class="hotkey-label">Radar</span>
+          <label class="hotkey-label" for="radarHotkey">Radar</label>
           <input class="hotkey-readout" id="radarHotkey" type="text" readonly>
-          <button class="mini-btn capture" id="captureRadarHotkey" type="button">Capture</button>
-          <button class="mini-btn warn" id="clearRadarHotkey" type="button">Clear</button>
+          <button class="mini-btn capture" id="captureRadarHotkey" aria-label="Capture Radar hotkey" type="button">Capture</button>
+          <button class="mini-btn warn" id="clearRadarHotkey" aria-label="Clear Radar hotkey" type="button">Clear</button>
         </div>
         <div class="hotkey-row">
-          <span class="hotkey-label">Weather</span>
+          <label class="hotkey-label" for="weatherHotkey">Weather</label>
           <input class="hotkey-readout" id="weatherHotkey" type="text" readonly>
-          <button class="mini-btn capture" id="captureWeatherHotkey" type="button">Capture</button>
-          <button class="mini-btn warn" id="clearWeatherHotkey" type="button">Clear</button>
+          <button class="mini-btn capture" id="captureWeatherHotkey" aria-label="Capture Weather hotkey" type="button">Capture</button>
+          <button class="mini-btn warn" id="clearWeatherHotkey" aria-label="Clear Weather hotkey" type="button">Clear</button>
         </div>
         <div class="hotkey-row">
-          <span class="hotkey-label">Strategy</span>
+          <label class="hotkey-label" for="strategyHotkey">Strategy</label>
           <input class="hotkey-readout" id="strategyHotkey" type="text" readonly>
-          <button class="mini-btn capture" id="captureStrategyHotkey" type="button">Capture</button>
-          <button class="mini-btn warn" id="clearStrategyHotkey" type="button">Clear</button>
+          <button class="mini-btn capture" id="captureStrategyHotkey" aria-label="Capture Strategy hotkey" type="button">Capture</button>
+          <button class="mini-btn warn" id="clearStrategyHotkey" aria-label="Clear Strategy hotkey" type="button">Clear</button>
         </div>
         <div class="hotkey-row">
-          <span class="hotkey-label">Radio</span>
+          <label class="hotkey-label" for="radioHotkey">Radio</label>
           <input class="hotkey-readout" id="radioHotkey" type="text" readonly>
-          <button class="mini-btn capture" id="captureRadioHotkey" type="button">Capture</button>
-          <button class="mini-btn warn" id="clearRadioHotkey" type="button">Clear</button>
+          <button class="mini-btn capture" id="captureRadioHotkey" aria-label="Capture Radio hotkey" type="button">Capture</button>
+          <button class="mini-btn warn" id="clearRadioHotkey" aria-label="Clear Radio hotkey" type="button">Clear</button>
         </div>
       </div>
       <div class="preset-list" id="presetList" style="margin-top:14px;"></div>
@@ -896,14 +922,13 @@
       <div class="invite-shell">
         <div class="invite-field">
           <label for="engineerDashboardUrl">Engineer Dashboard URL</label>
-          <input type="text" id="engineerDashboardUrl" placeholder="https://dashboard.example.com">
+          <input type="text" id="engineerDashboardUrl" readonly>
         </div>
         <div class="invite-copy-row">
           <input type="text" id="inviteLink" readonly placeholder="Invite link will appear after the room is online">
           <button class="secondary-btn" id="copyInviteBtn" type="button">Copy Link</button>
         </div>
         <div class="invite-actions">
-          <button class="mini-btn" id="saveInviteSettingsBtn" type="button">Save Sharing Settings</button>
           <button class="mini-btn" id="copyRoomIdBtn" type="button">Copy Room ID</button>
           <button class="mini-btn" id="copyPasswordBtn" type="button">Copy Password</button>
         </div>
@@ -927,7 +952,7 @@
   </div>
 
   <!-- Settings -->
-  <div class="section">
+  <div class="section" data-sender-config inert>
     <div class="section-title">Settings</div>
     <div class="field">
       <label for="udpPort">UDP Port</label>
@@ -943,7 +968,7 @@
     </div>
     <div class="field">
       <div class="toggle-row">
-        <label>Save Files</label>
+        <label for="saveFiles">Save Files</label>
         <label class="toggle">
           <input type="checkbox" id="saveFiles">
           <span class="slider"></span>
@@ -952,7 +977,7 @@
     </div>
     <div class="field">
       <div class="toggle-row">
-        <label>Track Recording</label>
+        <label for="trackRecording">Track Recording</label>
         <label class="toggle">
           <input type="checkbox" id="trackRecording">
           <span class="slider"></span>
@@ -1000,7 +1025,7 @@
   </div>
 
   <!-- UDP Forwarding -->
-  <div class="section">
+  <div class="section" data-sender-config inert>
     <div class="section-title">UDP Forwarding</div>
     <div class="fwd-list" id="fwdList"></div>
     <button class="fwd-add" id="fwdAdd">+ Add Target</button>
@@ -1030,33 +1055,50 @@
     <button class="secondary-btn" id="pairBtn" type="button">기기 페어링</button>
   </div>
 
+  <div class="section" lang="ko">
+    <div class="section-title">미전송 경기</div>
+    <p class="pendingNote">소유 정보가 없는 예전 기록은 직접 선택한 경우에만 업로드합니다.</p>
+    <button class="secondary-btn" id="pendingLoad" type="button">미전송 기록 확인</button>
+    <div id="pendingMessage" role="status"></div>
+    <div class="field" id="pendingForm" hidden>
+      <label for="pendingSelect">전송할 경기</label>
+      <select id="pendingSelect"><option value="">기록 선택</option></select>
+      <div id="pendingPreview" role="status"></div>
+      <p class="pendingNote">랩·셋업·사고 클립 등 이 경기의 수집 데이터가 포함됩니다.</p>
+      <label id="pendingConsentLabel"><input id="pendingConsent" type="checkbox"> 본인 기록임을 확인했으며 표시된 계정으로 업로드합니다.</label>
+      <button class="secondary-btn" id="pendingSend" type="button" disabled>선택한 경기 업로드</button>
+    </div>
+  </div>
 
-  <button class="save-btn" id="saveBtn">Save</button>
+
+  <button class="save-btn" id="saveBtn" disabled>Save</button>
 
   <div class="footer-links">
     <a href="https://discord.gg/Vcxr49w4TX" target="_blank" rel="noopener noreferrer"
        aria-label="공식 디스코드 커뮤니티 (새 탭에서 열림)">공식 디스코드 커뮤니티 ↗</a>
   </div>
-</div>
+</main>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <!-- Pairing gate modal (blocking; no close control) -->
-<div class="pair-modal-backdrop" id="pairModalBackdrop">
+<div class="pair-modal-backdrop" id="pairModalBackdrop" lang="ko">
   <div class="pair-modal" role="dialog" aria-modal="true" aria-labelledby="pairModalTitle">
     <h2 id="pairModalTitle">기기 페어링이 필요합니다</h2>
-    <p class="pair-modal-sub">Pitwall Sender를 사용하려면 웹 허브 계정과 기기 페어링이 필요합니다.</p>
-    <ol>
-      <li><a id="pairModalHubLink" href="https://pitwall.up.railway.app" target="_blank" rel="noopener noreferrer">웹 허브</a>에 접속해 Steam으로 로그인하세요.</li>
-      <li>상단 메뉴 <b>PROFILE</b> → <b>디바이스 페어링</b> 카드에서 <b>페어링 코드 생성</b>을 클릭하세요.</li>
-      <li>생성된 코드를 아래 입력란에 붙여넣고 <b>인증</b>을 누르세요. <span class="muted">(코드는 10분간 유효하며 1회만 사용할 수 있습니다)</span></li>
-    </ol>
-    <div class="field">
-      <label for="pairModalCode">페어링 코드</label>
-      <input type="text" id="pairModalCode" maxlength="64" placeholder="웹 허브에서 발급한 코드">
+    <div id="pairModalForm">
+      <p class="pair-modal-sub">Pitwall Sender를 사용하려면 웹 허브 계정과 기기 페어링이 필요합니다.</p>
+      <ol>
+        <li><a id="pairModalHubLink" href="https://pitwall.up.railway.app" target="_blank" rel="noopener noreferrer">웹 허브</a>에 접속해 Steam으로 로그인하세요.</li>
+        <li>상단 메뉴 <b>PROFILE</b> → <b>디바이스 페어링</b> 카드에서 <b>페어링 코드 생성</b>을 클릭하세요.</li>
+        <li>생성된 코드를 아래 입력란에 붙여넣고 <b>인증</b>을 누르세요. <span class="muted">(코드는 10분간 유효하며 1회만 사용할 수 있습니다)</span></li>
+      </ol>
+      <div class="field">
+        <label for="pairModalCode">페어링 코드</label>
+        <input type="text" id="pairModalCode" maxlength="64" placeholder="웹 허브에서 발급한 코드">
+      </div>
+      <button class="secondary-btn" id="pairModalBtn" type="button" style="margin-top:12px">인증</button>
     </div>
-    <button class="secondary-btn" id="pairModalBtn" type="button" style="margin-top:12px">인증</button>
-    <div class="pair-modal-error" id="pairModalError"></div>
+    <div class="pair-modal-error" id="pairModalError" role="alert" tabindex="-1"></div>
   </div>
 </div>
 
@@ -1103,7 +1145,6 @@
   const $captureRadioHotkey = document.getElementById('captureRadioHotkey');
   const $clearRadioHotkey = document.getElementById('clearRadioHotkey');
   const $engineerDashboardUrl = document.getElementById('engineerDashboardUrl');
-  const $saveInviteSettingsBtn = document.getElementById('saveInviteSettingsBtn');
   const $inviteLink = document.getElementById('inviteLink');
   const $copyInviteBtn = document.getElementById('copyInviteBtn');
   const $copyRoomIdBtn = document.getElementById('copyRoomIdBtn');
@@ -1248,9 +1289,26 @@
     return next;
   }
 
+  const $configRetry = document.getElementById('configRetry');
+  const $configMessage = document.getElementById('configMessage');
+  const $configStatus = document.getElementById('configStatus');
+  let configReady = false;
+  let configBusy = false;
+  let savedLocalOps = null;
+
+  function setConfigBusy(busy) {
+    configBusy = busy;
+    $btn.disabled = busy || !configReady;
+    $configRetry.disabled = busy;
+    for (const panel of document.querySelectorAll('[data-sender-config]')) {
+      panel.inert = busy || !configReady;
+    }
+  }
+
   function applyLocalOpsResponse(data, fallbackHotkeys = overlayHotkeys) {
     overlayPresets = Array.isArray(data?.overlayPresets) ? data.overlayPresets : [];
     overlayHotkeys = readOverlayHotkeys(data?.overlayHotkeys, fallbackHotkeys);
+    savedLocalOps = { overlayPresets: [...overlayPresets], overlayHotkeys: { ...overlayHotkeys } };
     if (hasOwnValue(data, 'engineerDashboardUrl')) {
       $engineerDashboardUrl.value = data.engineerDashboardUrl || '';
     }
@@ -1440,37 +1498,27 @@
     }).join('');
   }
 
-  async function saveLocalOpsSettings(showSuccess = true) {
-    const payload = {
-      engineerDashboardUrl: $engineerDashboardUrl.value.trim(),
-      overlayPresets,
-      overlayHotkeys,
-    };
-    const response = await fetch('/api/local-ops', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      showToast(data.error || 'Failed to save local ops settings', false);
-      return false;
-    }
-
-    applyLocalOpsResponse(data, overlayHotkeys);
-    if (showSuccess) {
-      showToast('Sharing settings saved', true);
-    }
-    return true;
-  }
-
-  async function loadLocalOpsSettings() {
+  async function saveLocalOpsSettings() {
+    if (!configReady || configBusy) return false;
+    setConfigBusy(true);
     try {
-      const response = await fetch('/api/local-ops');
-      if (!response.ok) return;
+      const response = await fetch('/api/local-ops', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ overlayPresets, overlayHotkeys }),
+      });
       const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Could not save overlay settings.');
       applyLocalOpsResponse(data, overlayHotkeys);
-    } catch {}
+      return true;
+    } catch (error) {
+      recordingHotkeyKind = '';
+      if (savedLocalOps) applyLocalOpsResponse(savedLocalOps);
+      showToast(error.message || 'Could not save overlay settings.', false);
+      return false;
+    } finally {
+      setConfigBusy(false);
+    }
   }
 
   async function applyPreset(preset) {
@@ -1774,6 +1822,7 @@
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.checked = t.enabled;
+      cb.setAttribute('aria-label', 'Enable forwarding target ' + (i + 1));
       cb.addEventListener('change', () => { forwardTargets[i].enabled = cb.checked; });
       const slider = document.createElement('span');
       slider.className = 'slider';
@@ -1784,6 +1833,7 @@
       host.type = 'text';
       host.value = t.host;
       host.placeholder = 'Host / IP';
+      host.setAttribute('aria-label', 'Host or IP for target ' + (i + 1));
       host.addEventListener('input', () => { forwardTargets[i].host = host.value; });
 
       const port = document.createElement('input');
@@ -1792,10 +1842,12 @@
       port.max = '65535';
       port.value = t.port;
       port.placeholder = 'Port';
+      port.setAttribute('aria-label', 'Port for target ' + (i + 1));
       port.addEventListener('input', () => { forwardTargets[i].port = parseInt(port.value, 10) || 0; });
 
       const del = document.createElement('button');
       del.className = 'fwd-del';
+      del.setAttribute('aria-label', 'Remove forwarding target ' + (i + 1));
       del.textContent = '\u00d7';
       del.addEventListener('click', () => { forwardTargets.splice(i, 1); renderForwardTargets(); });
 
@@ -1864,10 +1916,27 @@
   }
 
   async function loadConfig() {
+    if (configBusy || configReady) return;
+    setConfigBusy(true);
+    $configStatus.textContent = 'Loading sender settings…';
+    $configRetry.hidden = true;
     try {
-      const r = await fetch('/api/config');
-      if (!r.ok) return;
+      const r = await fetch('/api/config', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+      if (r.status === 503) {
+        const failure = await r.json();
+        if (failure?.error) {
+          $configStatus.textContent = failure.error;
+          $configRetry.hidden = false;
+          return;
+        }
+      }
+      if (!r.ok) throw new Error();
       const d = await r.json();
+      if (!Number.isInteger(d?.udpPort) || d.udpPort < 1 || d.udpPort > 65535 ||
+          typeof d.roomName !== 'string' || typeof d.roomPassword !== 'string' ||
+          typeof d.saveFiles !== 'boolean' || typeof d.trackRecording !== 'boolean' ||
+          !Array.isArray(d.forwardTargets) || !(d.overlayPresets === null || Array.isArray(d.overlayPresets)) ||
+          !d.overlayHotkeys || typeof d.overlayHotkeys !== 'object') throw new Error();
       $port.value = d.udpPort;
       $roomName.value = d.roomName || '';
       $roomPassword.value = d.roomPassword || '';
@@ -1877,17 +1946,26 @@
       forwardTargets = Array.isArray(d.forwardTargets) ? d.forwardTargets : [];
       applyLocalOpsResponse(d, overlayHotkeys);
       renderForwardTargets();
-    } catch {}
+      configReady = true;
+      $configMessage.hidden = true;
+    } catch {
+      $configStatus.textContent = 'Could not load sender settings. Retry before editing.';
+      $configRetry.hidden = false;
+    } finally {
+      setConfigBusy(false);
+    }
   }
+  $configRetry.addEventListener('click', loadConfig);
 
   $btn.addEventListener('click', async () => {
+    if (!configReady || configBusy) return;
     if ($trackRec.checked && !savedTrackRecording && currentTrackPreview?.available && currentTrackPreview.preview && approvedOverwriteFilename !== currentTrackPreview.preview.filename) {
       overwriteReviewRequired = true;
       renderTrackPreview();
       showToast('Review the existing track data before enabling overwrite', false);
       return;
     }
-    $btn.disabled = true;
+    setConfigBusy(true);
     try {
       const r = await fetch('/api/config', {
         method: 'PUT',
@@ -1899,7 +1977,6 @@
           saveFiles: $save.checked,
           trackRecording: $trackRec.checked,
           trackRecordingOverwriteApprovedFor: approvedOverwriteFilename,
-          engineerDashboardUrl: $engineerDashboardUrl.value.trim(),
           overlayPresets,
           overlayHotkeys,
           forwardTargets: forwardTargets,
@@ -1934,7 +2011,7 @@
     } catch {
       showToast('Network error', false);
     } finally {
-      $btn.disabled = false;
+      setConfigBusy(false);
     }
   });
 
@@ -1993,13 +2070,6 @@
     showToast('Existing track data kept.', true);
   });
 
-  $saveInviteSettingsBtn.addEventListener('click', async () => {
-    const saved = await saveLocalOpsSettings(true);
-    if (saved) {
-      pollStatus();
-    }
-  });
-
   $copyInviteBtn.addEventListener('click', () => copyText(currentInviteLink, 'Invite link'));
   $copyRoomIdBtn.addEventListener('click', () => copyText(currentRoomId, 'Room ID'));
   $copyPasswordBtn.addEventListener('click', () => copyText($roomPassword.value, currentInvitePasswordRequired ? 'Password' : 'Room password'));
@@ -2024,7 +2094,7 @@
       overlayPresets.splice(existingIndex, 1);
     }
     overlayPresets = [nextPreset, ...overlayPresets].slice(0, 12);
-    if (await saveLocalOpsSettings(false)) {
+    if (await saveLocalOpsSettings()) {
       $presetName.value = '';
       showToast(`Preset ${name} saved`, true);
     }
@@ -2041,7 +2111,7 @@
     }
     if (button.dataset.action === 'delete-preset') {
       overlayPresets = overlayPresets.filter((entry) => entry.id !== preset.id);
-      if (await saveLocalOpsSettings(false)) {
+      if (await saveLocalOpsSettings()) {
         showToast(`Preset ${preset.name} removed`, true);
       }
     }
@@ -2056,7 +2126,7 @@
     overlayHotkeys[kind] = '';
     recordingHotkeyKind = '';
     renderHotkeys();
-    if (await saveLocalOpsSettings(false)) {
+    if (await saveLocalOpsSettings()) {
       showToast(`${label} hotkey cleared`, true);
     }
   }
@@ -2067,7 +2137,7 @@
   $clearRadioHotkey.addEventListener('click', () => clearHotkey('radio', 'Radio'));
 
   window.addEventListener('keydown', async (event) => {
-    if (event.repeat) return;
+    if (event.repeat || !configReady || configBusy || $pairModalBackdrop.classList.contains('show')) return;
 
     if (recordingHotkeyKind) {
       event.preventDefault();
@@ -2080,7 +2150,7 @@
       const combo = eventToHotkeyCombo(event);
       if (!combo) return;
       if (!assignHotkey(recordingHotkeyKind, combo)) return;
-      const saved = await saveLocalOpsSettings(false);
+      const saved = await saveLocalOpsSettings();
       if (saved) {
         const capturedKind = recordingHotkeyKind;
         recordingHotkeyKind = '';
@@ -2189,8 +2259,99 @@
   const $pairModalHubLink = document.getElementById('pairModalHubLink');
   const $appContainer = document.querySelector('.container');
   let pairModalPollTimer = null;
+  let beforePairFocus;
 
   // 페어링 코드 전송 공용 함수 (응답이 JSON이 아닐 수 있어 방어적으로 파싱).
+
+  const pendingLoad = document.getElementById('pendingLoad');
+  const pendingMessage = document.getElementById('pendingMessage');
+  const pendingForm = document.getElementById('pendingForm');
+  const pendingSelect = document.getElementById('pendingSelect');
+  const pendingPreview = document.getElementById('pendingPreview');
+  const pendingConsent = document.getElementById('pendingConsent');
+  const pendingSend = document.getElementById('pendingSend');
+  let pendingItems = [];
+  let pendingController;
+
+  function clearPending() {
+    pendingController?.abort();
+    pendingItems = [];
+    pendingSelect.replaceChildren(new Option('기록 선택', ''));
+    pendingSelect.disabled = false;
+    pendingForm.hidden = true;
+    pendingConsent.checked = false;
+    pendingPreview.textContent = '';
+    pendingConsent.disabled = true;
+    pendingSend.disabled = true;
+    pendingLoad.disabled = false;
+    pendingMessage.textContent = '';
+  }
+
+  function showPending(review) {
+    pendingItems = review.items;
+    if (!pendingItems.length) {
+      pendingMessage.textContent = '가져올 수 있는 기록이 없습니다.';
+      return;
+    }
+    pendingMessage.textContent = '전송 대상 · ' + review.accountName;
+    for (const unassigned of [true, false]) {
+      const group = document.createElement('optgroup');
+      group.label = unassigned ? '소유 정보가 없는 기록' : '내 계정의 미전송 기록';
+      for (const item of pendingItems.filter(item => item.unassigned === unassigned)) {
+        group.append(new Option([item.savedAtLocal, item.trackName, item.sessionType, item.playerName].join(' · '), item.id));
+      }
+      if (group.children.length) pendingSelect.append(group);
+    }
+    pendingForm.hidden = false;
+  }
+  pendingSelect.addEventListener('change', () => {
+    pendingPreview.textContent = pendingSelect.value ? pendingSelect.selectedOptions[0].text : '';
+    pendingConsent.disabled = !pendingSelect.value;
+    pendingConsent.checked = false;
+    pendingSend.disabled = true;
+  });
+  pendingConsent.addEventListener('change', () => {
+    pendingSend.disabled = !pendingSelect.value || !pendingConsent.checked;
+  });
+
+  async function handlePendingUpload(item) {
+    if (pendingLoad.disabled) return;
+    const controller = new AbortController();
+    pendingController = controller;
+    const timer = setTimeout(() => controller.abort(), 45000);
+    pendingLoad.disabled = pendingSelect.disabled = pendingSend.disabled = pendingConsent.disabled = true;
+    pendingMessage.textContent = item ? '전송 중…' : '목록 확인 중…';
+    try {
+      const url = item ? '/api/races/' + encodeURIComponent(item.id) + '/upload' : '/api/upload/pending';
+      const r = await fetch(url, {
+        signal: controller.signal, cache: 'no-store',
+        ...(item ? {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmation: item.confirmation }),
+        } : {}),
+      });
+      const d = await r.json();
+      if (controller !== pendingController) return;
+      clearPending();
+      if (!r.ok) pendingMessage.textContent = d.error || '목록을 다시 확인하세요.';
+      else if (!item && d.accountName && Array.isArray(d.items)) showPending(d);
+      else if (item && d.raceId) pendingMessage.textContent = d.duplicate ? '이미 저장된 기록입니다.' : '업로드 완료';
+      else pendingMessage.textContent = '목록을 다시 확인하세요.';
+    } catch {
+      if (controller !== pendingController) return;
+      clearPending();
+      pendingMessage.textContent = '연결 후 다시 조회해 전송 상태를 확인하세요.';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  pendingLoad.addEventListener('click', () => handlePendingUpload());
+  pendingSend.addEventListener('click', () => {
+    const item = pendingItems.find(entry => entry.id === pendingSelect.value);
+    if (pendingConsent.checked && item) handlePendingUpload(item);
+  });
+
   async function pairWithCode(code) {
     const trimmed = (code || '').trim();
     if (!trimmed) return { ok: false, error: '페어링 코드를 입력하세요' };
@@ -2201,7 +2362,7 @@
         body: JSON.stringify({ code: trimmed }),
       });
       const d = await r.json().catch(() => null);
-      if (r.ok && d && d.paired) return { ok: true };
+      if (r.ok && d && d.paired) { clearPending(); pendingController = null; return { ok: true }; }
       return { ok: false, error: (d && d.error) || '페어링 실패' };
     } catch (e) {
       return { ok: false, error: '네트워크 오류' };
@@ -2210,8 +2371,11 @@
 
   function showPairModal() {
     if (!$pairModalBackdrop.classList.contains('show')) {
+      beforePairFocus = document.activeElement;
       $pairModalBackdrop.classList.add('show');
       if ($appContainer) $appContainer.setAttribute('inert', '');
+      if (document.getElementById('pairModalForm').hidden) $pairModalError.focus();
+      else $pairModalCode.focus();
     }
     // 다른 화면에서 페어링되면 자동으로 닫히도록 주기 재조회.
     if (!pairModalPollTimer) {
@@ -2223,6 +2387,10 @@
     if ($pairModalBackdrop.classList.contains('show')) {
       $pairModalBackdrop.classList.remove('show');
       if ($appContainer) $appContainer.removeAttribute('inert');
+      $pairModalCode.value = '';
+      $pairModalError.textContent = '';
+      if (beforePairFocus?.isConnected) beforePairFocus.focus();
+      beforePairFocus = null;
     }
     if (pairModalPollTimer) {
       clearInterval(pairModalPollTimer);
@@ -2238,7 +2406,12 @@
       if (typeof d.platformBaseUrl === 'string' && /^https?:\/\//i.test(d.platformBaseUrl)) {
         $pairModalHubLink.href = d.platformBaseUrl;
       }
-      if (d.paired === false) {
+      const blocked = Boolean(d.configError);
+      document.getElementById('pairModalTitle').textContent = blocked ? 'Sender 설정 복구' : '기기 페어링이 필요합니다';
+      const form = document.getElementById('pairModalForm');
+      if (blocked || form.hidden) $pairModalError.textContent = d.configError || '';
+      form.hidden = blocked;
+      if (blocked || d.paired === false) {
         showPairModal();
       } else if (d.paired) {
         hidePairModal();
@@ -2268,6 +2441,7 @@
   });
 
   async function submitPairModal() {
+    if ($pairModalBtn.disabled) return;
     const code = ($pairModalCode.value || '').trim();
     if (!code) { $pairModalError.textContent = '페어링 코드를 입력하세요'; return; }
     $pairModalBtn.disabled = true;
@@ -2296,7 +2470,6 @@
   renderHotkeys();
   renderPeers([]);
   loadConfig();
-  loadLocalOpsSettings();
   loadTracks();
   loadUploadStatus();
   pollStatus();

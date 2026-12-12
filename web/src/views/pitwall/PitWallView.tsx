@@ -1,3 +1,6 @@
+import layout from '../TelemetryLayout.module.css';
+import { useLiveInput } from '../../shell/useLiveInput';
+import { InputNotice } from '../../shell/InputNotice';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { NavTabs } from '../../shell/NavTabs';
@@ -40,6 +43,7 @@ export interface PitWallViewProps {
  * useShallow로 구독한다(Phase 1 comp-H1 교훈).
  */
 export function PitWallView({ controls, request }: PitWallViewProps) {
+  const inputStatus = useLiveInput();
   const { driversRaw, session, playerIndex, gameFormat } = useTelemetryStore(
     useShallow((s) => ({
       driversRaw: s.pitwallState?.drivers,
@@ -166,7 +170,7 @@ export function PitWallView({ controls, request }: PitWallViewProps) {
   const activeColCount = COL_ORDER.filter((k) => prefs.cols[k]).length;
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
+    <div className={layout.view}>
       <PitWallHeader
         controls={controls}
         gpTitle={(session.trackName ?? '').toUpperCase() || 'GRAND PRIX'}
@@ -198,8 +202,9 @@ export function PitWallView({ controls, request }: PitWallViewProps) {
           onClose={closeSettings}
         />
       )}
-      <main style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 306px', gap: 11 }}>
-        <div style={{ minHeight: 0, display: 'flex', flexDirection: 'column', gap: 11 }}>
+      <InputNotice status={inputStatus} />
+      <main className={layout.race}>
+        <div className={layout.standings}>
           <LeaderboardPanel
             rows={rows}
             cols={prefs.cols}
@@ -217,14 +222,14 @@ export function PitWallView({ controls, request }: PitWallViewProps) {
             <TyreDetailStrip detail={tyreDetail} driverName={player ? player.name : '—'} />
           )}
         </div>
-        <aside style={{ minHeight: 0, display: 'flex', flexDirection: 'column', gap: 9, overflowY: 'auto' }}>
-          {prefs.panels.myCar && <MyCarPanel car={myCar} detail={player ? player.name : '—'} />}
-          {prefs.panels.pitExit && <PitExitPanel vm={pitExit} />}
-          {prefs.panels.predictor && <TyrePredictorPanel player={player} />}
+        <aside className={layout.details}>
+          {prefs.panels.myCar && <MyCarPanel car={myCar} holdAdvice={!!inputStatus} detail={player ? player.name : '—'} />}
+          {!inputStatus && prefs.panels.pitExit && <PitExitPanel vm={pitExit} />}
+          {!inputStatus && prefs.panels.predictor && <TyrePredictorPanel key={sourceKey} player={player} finishLap={/^Race/.test(session.sessionType) ? session.totalLaps : undefined} />}
           {prefs.panels.weather && (
             <WeatherPanel weather={weather} weatherStep={prefs.weatherStep} onStepChange={prefs.setWeatherStep} />
           )}
-          {prefs.panels.strategy && <StrategyGuidePanel state={strategyGuide} is2026={is2026} />}
+          {!inputStatus && prefs.panels.strategy && <StrategyGuidePanel state={strategyGuide} is2026={is2026} />}
         </aside>
       </main>
       {openDriver && (
@@ -242,9 +247,9 @@ export function PitWallView({ controls, request }: PitWallViewProps) {
 
 function PitWallEmpty({ controls }: { controls: ShellControls }) {
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
-      <header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 14, background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: '11px 18px', boxShadow: 'var(--shadow-panel)' }}>
-        <NavTabs active={controls.view} onNavigate={controls.onNavigate} disabled={controls.navDisabled} />
+    <div className={layout.view}>
+      <header className={layout.waiting}>
+        <NavTabs controls={controls} />
         <div style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 16 }}>RACE</div>
       </header>
       <div role="status" aria-live="polite" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-muted)' }}>

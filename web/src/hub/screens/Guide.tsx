@@ -99,7 +99,7 @@ export function Guide({ t, onLaunchLive, onGoOverview, viewOnly = false }: Props
       <GuideSection id="guide-start" index="01" title="처음 연결하기">
         <div className={styles.stepGrid}>
           <Step n="1" title="Driver Pack 실행">드라이버 PC에서 Sender가 Online인지 확인하고 생성된 룸 코드와 비밀번호를 팀에 공유합니다.</Step>
-          <Step n="2" title="LIVE · 피트월">Hub 왼쪽의 LIVE 버튼을 누르고 Signaling Server의 활성 룸을 선택해 P2P 텔레메트리에 입장합니다.</Step>
+          <Step n="2" title="LIVE · 피트월">Hub의 LIVE 버튼을 누르고 활성 룸을 선택합니다. 작은 화면에서는 상단 메뉴에서 LIVE를 찾을 수 있습니다.</Step>
           <Step n="3" title="목적에 맞는 화면">레이스 엔지니어링은 RACE, 예선은 QUALI, 전체 경기 관찰은 WORLD FEED를 사용합니다.</Step>
           <Step n="4" title="인터컴 입장">Driver Pack에서 그룹을 만들고 Pitwall 엔지니어가 Group code와 비밀번호로 참가합니다.</Step>
         </div>
@@ -129,8 +129,9 @@ export function Guide({ t, onLaunchLive, onGoOverview, viewOnly = false }: Props
           </InfoCard>
           <InfoCard title="공통 기능">
             <li><b>Settings</b>: 리더보드 컬럼, 컬럼 폭, 패널, 날씨 간격과 pit-loss 폴백을 조정합니다.</li>
-            <li><b>Archive</b>: 저장된 경기 결과와 리플레이를 엽니다.</li>
-            <li><b>Setup</b>: 트랙·날씨·팀 조건에 맞는 셋업을 관리합니다.</li>
+            <li>피트월 왼쪽 위 메뉴에서 <b>Archive</b>를 선택하면 저장된 경기 결과와 리플레이를 볼 수 있습니다.</li>
+            <li>같은 메뉴의 <b>Setup Manager</b>에서 F1 25 기준 트랙과 날씨를 고르면 셋업 두 개를 비교할 수 있습니다. 팀별 적합도는 참고용 추정치입니다.</li>
+            <li><b>Change room</b>으로 다른 방을 고릅니다. 취소하면 현재 화면과 연결을 유지합니다.</li>
             <li><b>Weather</b>: TRK/AIR 온도와 선택 간격별 강수 예보를 읽습니다.</li>
           </InfoCard>
         </div>

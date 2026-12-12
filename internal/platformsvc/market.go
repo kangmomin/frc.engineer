@@ -69,8 +69,8 @@ const reviewAggJoin = `
 	) rv ON rv.listing_id = l.id`
 
 // OwnerListing is the OWNER-ONLY detail shape: a card plus the revealed payload.
-// It is produced only when the viewer owns the listing (later: or has purchased
-// it, 3D1). Non-owners receive a bare ListingCard instead.
+// Public listing detail only reveals this to the seller. A buyer reads their
+// own settled snapshot through the separate purchase endpoint.
 type OwnerListing struct {
 	ListingCard
 	Owned   bool            `json:"owned"`
@@ -438,7 +438,7 @@ func (s *Store) ListMyRaces(ctx context.Context, accountID string) ([]SellableRa
 
 // ListMyListings returns the caller's OWN listings (active AND delisted), newest
 // first, as cards. Never exposes payload/hash. Owner-scoped so a delisted card
-// stays visible to its seller (for re-listing) but to no one else.
+// stays visible to its seller here. Buyers use their private purchase history.
 func (s *Store) ListMyListings(ctx context.Context, sellerID string) ([]ListingCard, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT l.id, l.kind, l.title, a.persona, l.track_id, l.game_format,
@@ -455,6 +455,44 @@ func (s *Store) ListMyListings(ctx context.Context, sellerID string) ([]ListingC
 		return nil, fmt.Errorf("platformsvc: my listings: %w", err)
 	}
 	return scanCards(rows)
+}
+
+// ListMyPurchases returns lightweight cards only, newest settlement first.
+// Unlike the market feed, this library must also include old, delisted products.
+// Pricing comes from the settlement. Payloads are fetched on demand.
+func (s *Store) ListMyPurchases(ctx context.Context, buyerID string) ([]ListingCard, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT l.id, p.kind, l.title, a.persona, l.track_id, l.game_format,
+		       p.price, l.status, l.created_at,
+		       coalesce(rv.rating, 0), coalesce(rv.review_count, 0)
+		FROM platform.purchases p
+		JOIN platform.listings l ON l.id = p.listing_id
+		JOIN platform.accounts a ON a.id = p.seller_id`+reviewAggJoin+`
+		WHERE p.buyer_id = $1 AND p.state = 'settled'
+		ORDER BY p.created_at DESC, p.id DESC`, buyerID)
+	if err != nil {
+		return nil, fmt.Errorf("platformsvc: list purchases: %w", err)
+	}
+	return scanCards(rows)
+}
+
+// PurchasedSnapshot authorizes and reads in the same statement. A later
+// listing change cannot replace the product or grant access to refunded orders.
+func (s *Store) PurchasedSnapshot(ctx context.Context, buyerID, listingID string) (json.RawMessage, error) {
+	var payload json.RawMessage
+	err := s.pool.QueryRow(ctx, `
+		SELECT snap.payload
+		FROM platform.purchases p
+		JOIN platform.snapshots snap ON snap.id = p.snapshot_id AND snap.kind = p.kind
+		WHERE p.buyer_id = $1 AND p.listing_id = $2 AND p.state = 'settled'`,
+		buyerID, listingID).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("platformsvc: read purchase: %w", err)
+	}
+	return payload, nil
 }
 
 // Delist marks the seller's own active listing delisted. Returns ErrNotFound if

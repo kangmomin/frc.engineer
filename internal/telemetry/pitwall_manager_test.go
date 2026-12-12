@@ -296,6 +296,8 @@ func TestBuildState24CarPayloadSize(t *testing.T) {
 	}
 
 	// (1) 실제 WSResponse envelope의 트랙맵 포함 메시지가 SCTP 수신 버퍼 하드 상한(256KB)을 넘지 않아야 한다.
+	state.LapInputAgeMS = 1 << 62
+	state.Session.GamePaused = true
 	withMap, err := dto.MsgpackMarshal(dto.WSResponse{
 		Type: dto.MessageTypePitwallState,
 		Data: state,
@@ -303,8 +305,8 @@ func TestBuildState24CarPayloadSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(withMap) > 256*1024 {
-		t.Fatalf("24-car + trackmap payload = %d bytes, exceeds 256KB SCTP limit", len(withMap))
+	if len(withMap)+128*1024 > 256*1024 {
+		t.Fatalf("24-car + trackmap payload = %d bytes, exceeds 256KB SCTP limit with 128 KiB queued", len(withMap))
 	}
 	t.Logf("24-car + %d-pt trackmap payload: %d bytes", len(state.TrackMap.Points), len(withMap))
 
@@ -319,6 +321,8 @@ func TestBuildState24CarPayloadSize(t *testing.T) {
 	if steady.TrackMap != nil {
 		t.Fatal("expected trackmap sends to drain to steady state")
 	}
+	steady.LapInputAgeMS = 1 << 62
+	steady.Session.GamePaused = true
 	payload, err := dto.MsgpackMarshal(dto.WSResponse{
 		Type: dto.MessageTypePitwallState,
 		Data: steady,

@@ -30,3 +30,17 @@ export function projectTyreWear(
   const absolute = Math.min(wear + perLap * predictionLaps, 100);
   return { absolute: Math.round(absolute), delta: Math.round(absolute - wear) };
 }
+
+/** Automatic estimates stay within a known race distance. Explicit choices
+ * remain usable for what-if comparisons and are labelled separately. */
+export function projectionLaps(current: number, finish: number | undefined, ahead: number | null, target: number | null) {
+  const end = finish != null && Number.isInteger(finish) && finish > 0 ? finish : null;
+  const remaining = end === null ? Infinity : Math.max(0, end - current);
+  const aheadLaps = ahead ?? Math.min(5, remaining);
+  const targetLap = target ?? Math.max(1, Math.min(current + 10, end ?? 200, 200));
+  return {
+    aheadLaps,
+    targetLap,
+    pastFinish: end !== null && (current + aheadLaps > end || targetLap > end),
+  };
+}

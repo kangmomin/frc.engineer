@@ -64,6 +64,14 @@ export const COL_W: Record<ColumnKey, number> = {
   damage: 150,
 };
 
+// Keep the nine default fields visible down to 1280px. The driver column
+// takes the extra space on larger screens. Explicit user widths win.
+export const WIDE_WIDTHS: Record<WidthKey, number> = { ...COL_W, driver: DRIVER_COL_W };
+export const LAPTOP_WIDTHS: Record<WidthKey, number> = {
+  ...WIDE_WIDTHS,
+  drs: 46, ers: 72, gap: 55, interval: 61, lastLap: 73, bestLap: 73, fuel: 52, penalty: 44, tyre: 124,
+};
+
 /** 테이블 헤더용 풀 라벨. */
 export const COL_HEAD: Record<ColumnKey, string> = {
   drs: 'DRS',

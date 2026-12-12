@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildTheme } from '../theme';
+import { formatSetupValue } from '../data/setupFields';
 import { PlatformMarket, type PlatformMySetupDetail, type PlatformMySetupParams, type PlatformMySetupSummary } from '../data/platform';
 import { MySetups, SetupDetail, SetupList } from './MySetups';
 import { reduceMySetupsSelection, replaceMySetupDraftText, resolveMySetupsRefreshOutcome } from './mySetupsState';
@@ -118,6 +119,17 @@ describe('post-save refresh priority', () => {
     expect(resolveMySetupsRefreshOutcome(['unauthorized', 'forbidden'])).toBe('unauthorized');
     expect(resolveMySetupsRefreshOutcome([null, null])).toBe('ready');
     expect(resolveMySetupsRefreshOutcome(['network', null])).toBe('network');
+  });
+});
+
+describe('setup values from partial recordings', () => {
+  it('distinguishes missing measurements from numeric zero', () => {
+    for (const missing of [undefined, null, NaN, Infinity]) {
+      expect(formatSetupValue(missing, '%', 3)).toBe('—');
+    }
+    expect(formatSetupValue(0, '%')).toBe('0 %');
+    expect(formatSetupValue(12.3456, 'PSI')).toBe('12.3456 PSI');
+    expect(formatSetupValue(-2.734567, '°', 3)).toBe('-2.735 °');
   });
 });
 

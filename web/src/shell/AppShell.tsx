@@ -2,7 +2,6 @@ import { lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import { ScreenBoundary } from '../components/ScreenBoundary';
 import { isIntercomTransportReady, type IntercomSignalingAdapter } from '../intercom/core';
 import { PostRaceDebrief } from '../components/debrief/PostRaceDebrief';
-import { RaceArchiveDrawer } from '../components/races/RaceArchiveDrawer';
 import type { RaceArchiveDataSource } from '../components/races/replayArchive';
 import { RemoteConnect } from '../components/remote/RemoteConnect';
 import { IntercomDock } from '../components/intercom/IntercomDock';
@@ -22,10 +21,12 @@ import type {
 import { getConnectionDetail, isConnectionFailure } from '../utils/connectionStatus';
 import type { RequestFn } from '../views/pitwall/useStrategyGuide';
 import '../styles/theme.css';
+import { ModalDialog } from '../ui/ModalDialog';
 import { Stage } from './Stage';
 import type { ShellControls } from './types';
 import { persistView, readInitialView, viewToSenderView, type ViewId } from './viewNav';
 
+const RaceArchiveDrawer = lazy(() => import('../components/races/RaceArchiveDrawer').then(module => ({ default: module.RaceArchiveDrawer })));
 const F1SetupManager = lazy(() => import('../components/setup/F1SetupManager').then(module => ({ default: module.F1SetupManager })));
 const BroadcastView = lazy(() => import('../views/broadcast/BroadcastView').then(module => ({ default: module.BroadcastView })));
 const PitWallView = lazy(() => import('../views/pitwall/PitWallView').then(module => ({ default: module.PitWallView })));
@@ -68,6 +69,7 @@ function buildInitialRemoteOptions(): RemoteRTCOptions | null {
 
 function persistRemoteSession(options: RemoteRTCOptions) {
   const params = new URLSearchParams(window.location.search);
+  params.delete('mock');
   params.set('remote', '1');
   params.set('signalingUrl', options.signalingUrl);
   if (options.roomId) params.set('roomId', options.roomId);
@@ -100,13 +102,15 @@ function AppShellWithIntercom({ transport, children }: { transport: IntercomSign
 }
 
 export function AppShell({ onExitToHub }: AppShellProps = {}) {
-  const mock = isMockMode;
+  const [mock, setMock] = useState(isMockMode);
+  const [choosingRoom, setChoosingRoom] = useState(false);
 
   const initialRemoteOptions = useMemo(() => buildInitialRemoteOptions(), []);
   const [rtcOptions, setRtcOptions] = useState<RemoteRTCOptions | null>(initialRemoteOptions);
   const [connectAttempted, setConnectAttempted] = useState(initialRemoteOptions !== null);
   const [view, setView] = useState<ViewId>(() => readInitialView());
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
 
   const setConnectionMode = useTelemetryStore((s) => s.setConnectionMode);
@@ -184,7 +188,7 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
     },
     loadSummary: (id: string, signal?: AbortSignal) =>
       request<RaceSummary>({ type: 'getRaceSummary', data: { id } }, { signal, timeoutMs: RACE_SUMMARY_TIMEOUT_MS }),
-    loadReplay: async (id: string, signal?: AbortSignal) => {
+    loadReplay: async (id, signal, onProgress) => {
       let meta: ReplayStreamMeta | null = null;
       const frames: ReplayFrame[] = [];
       await stream(
@@ -201,7 +205,10 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
             }
             if (response.type === 'raceReplayChunk') {
               const chunk = response.data as { frames?: ReplayFrame[] } | undefined;
-              if (Array.isArray(chunk?.frames)) frames.push(...chunk.frames);
+              if (Array.isArray(chunk?.frames) && chunk.frames.length) {
+                frames.push(...chunk.frames);
+                onProgress?.({ meta, frames });
+              }
             }
           },
         },
@@ -217,6 +224,9 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
   }, [sendView]);
 
   const handleRemoteConnect = useCallback((nextOptions: RemoteRTCOptions) => {
+    setChoosingRoom(false);
+    setMock(false);
+    setArchiveOpen(false);
     disconnect();
     persistRemoteSession(nextOptions);
     setRtcOptions(nextOptions);
@@ -225,9 +235,9 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
   }, [disconnect, forceReconnect]);
 
   const openRoomPicker = useCallback(() => {
-    disconnect();
-    setRtcOptions(null);
-  }, [disconnect]);
+    // Keep the active peer and view intact until the user confirms a new room.
+    setChoosingRoom(true);
+  }, []);
 
   const goToMainScreen = useCallback(() => {
     disconnect();
@@ -237,12 +247,27 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
     onExitToHub?.();
   }, [disconnect, onExitToHub]);
 
+  const closeArchive = useCallback(() => setArchiveOpen(false), []);
+  const closeSetup = useCallback(() => setSetupOpen(false), []);
+
+  // The first telemetry frame can replace the original menu while the dialog
+  // is open. Restore focus after the modal has released the inert background.
+  const overlayOpen = archiveOpen || setupOpen || choosingRoom;
+  const wasOverlayOpen = useRef(false);
+  useEffect(() => {
+    if (wasOverlayOpen.current && !overlayOpen && document.activeElement === document.body) {
+      document.getElementById('pitwall-menu')?.focus({ preventScroll: true });
+    }
+    wasOverlayOpen.current = overlayOpen;
+  }, [overlayOpen]);
+
   const controls: ShellControls = {
     view,
+    menu: { open: menuOpen, setOpen: setMenuOpen },
     onNavigate: switchView,
     onOpenRooms: openRoomPicker,
     onOpenArchive: () => setArchiveOpen(true),
-    onOpenSetup: () => setSetupOpen(true),
+    onOpenSetup: () => { setArchiveOpen(false); setSetupOpen(true); },
     onGoHome: goToMainScreen,
     // 대기 화면 수동 재연결 — nonce 갱신으로 메인 연결 effect가 재실행되어
     // 시그널링+PC를 처음부터 다시 수립한다(백오프 대기도 즉시 건너뜀).
@@ -255,8 +280,8 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
   if (setupOpen) {
     return (
       <AppShellWithIntercom transport={intercom}>
-        <ScreenBoundary resetKey="setup" onBack={() => setSetupOpen(false)}>
-          <F1SetupManager onBack={() => setSetupOpen(false)} />
+        <ScreenBoundary resetKey="setup" onBack={closeSetup}>
+          <F1SetupManager onBack={closeSetup} initialTrack={useTelemetryStore.getState().pitwallState?.session?.trackName} />
         </ScreenBoundary>
       </AppShellWithIntercom>
     );
@@ -310,17 +335,40 @@ export function AppShell({ onExitToHub }: AppShellProps = {}) {
 
   return (
     <AppShellWithIntercom transport={intercom}>
-      <>
-        <Stage>
+      <div data-live-workspace="" data-voice-dock={isIntercomTransportReady(intercom) || undefined}
+        style={{ position: 'fixed', inset: 0, display: 'flex', flexDirection: 'column' }}>
+        <Stage intercom={isIntercomTransportReady(intercom)}>
           <ScreenBoundary resetKey={view} onBack={goToMainScreen}>
             {renderView(controls, request)}
           </ScreenBoundary>
         </Stage>
         {archiveOpen ? (
-          <RaceArchiveDrawer onClose={() => setArchiveOpen(false)} dataSource={raceArchiveDataSource} />
+          <ScreenBoundary resetKey="archive" wrapFallback={(content) => (
+            <ModalDialog label="Race archive" onDismiss={closeArchive}
+              style={{ background: 'var(--bg-panel)', color: 'inherit', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)' }}>
+              {content}
+              <button type="button" onClick={closeArchive}>Back to live</button>
+            </ModalDialog>
+          )}>
+            <RaceArchiveDrawer onClose={closeArchive} dataSource={raceArchiveDataSource} />
+          </ScreenBoundary>
         ) : null}
-        {raceResult ? <PostRaceDebrief result={raceResult} onClose={clearRaceResult} /> : null}
-      </>
+        {choosingRoom && (
+          <ModalDialog label="Change room" onDismiss={() => setChoosingRoom(false)}
+            style={{ width: '100%', maxWidth: 'none', height: '100%', maxHeight: 'none', border: 0, padding: 0, margin: 0, color: 'inherit', background: 'var(--bg-primary)' }}>
+            <RemoteConnect
+              title="Change room"
+              subtitle="Your current room stays connected until you join another room."
+              connectionState="disconnected"
+              initialSignalingUrl={rtcOptions?.signalingUrl}
+              onConnect={handleRemoteConnect}
+              onCancel={() => setChoosingRoom(false)}
+              cancelLabel="Back to live"
+            />
+          </ModalDialog>
+        )}
+        {raceResult && !choosingRoom && !archiveOpen ? <PostRaceDebrief result={raceResult} onClose={clearRaceResult} /> : null}
+      </div>
     </AppShellWithIntercom>
   );
 }

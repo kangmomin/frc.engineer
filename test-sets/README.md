@@ -35,3 +35,17 @@
 - lap_data 배열은 24슬롯 고정, NumActiveCars와 불일치(비활성 슬롯 ResultStatus=0) 필터링 필요
 
 _분석일: 2026-07-07, 캡처일: 2026-06-23~24_
+
+## 원본으로 회귀 검사하기
+
+별도 복사 없이 원본의 상위 경로를 지정할 수 있다. PowerShell에서는 다음처럼 실행한다.
+
+```powershell
+$env:FRC_REVIEW_ROOT = 'D:/captures/frc.engineer'
+go test -count=1 -v -run '^TestStrategyRawCapturesReachUpload$' ./cmd/sender
+```
+
+- 지정한 경로 아래 `test-sets/packets/*/raw.bin`을 읽기 전용으로 열고 `cmd/sender/testdata/strategy-captures.json`의 파일 크기와 SHA-256으로 각 세션의 본편과 종료 조각을 순서대로 찾는다. 경로를 지정하면 파일 누락이나 변경은 실패로 처리한다.
+- 변수가 없으면 기존 시나리오별 폴더에도 같은 크기·SHA-256·세션 ID 검증을 적용한다. 시나리오 폴더가 없을 때만 해당 원본 검사를 건너뛴다. CI에서도 크기가 같은 종료 조각의 교체, 패킷 형식·충돌·완료 랩·결과 판정을 검사한다. 전략 증거 버전 1의 판정 기준을 사용한다.
+- 완료 랩 수는 race-clean-start 11, race-edge-cases 3, quali-full-session 4, quali-final-classification 2다. 중도 종료된 첫 레이스는 결승 순위가 없고, 두 번째 레이스는 리타이어 P3으로 확정된다.
+- 전략 학습에 남는 랩은 첫 레이스 3개, 두 번째 0개다. 두 번째 세션은 첫 랩에 셋업 변경이 있고 2·3랩에 플레이어와 상대 차량의 충돌이 각각 기록됐다. 예선은 레이스 전략에 포함하지 않는다.

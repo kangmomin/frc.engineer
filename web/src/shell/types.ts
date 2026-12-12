@@ -3,6 +3,8 @@ import type { ViewId } from './viewNav';
 /** AppShell 이 각 뷰에 내려주는 셸 컨트롤 (nav + 보조 기능 진입점). */
 export interface ShellControls {
   view: ViewId;
+  /** A controlled menu survives the waiting → live header replacement. */
+  menu?: { open: boolean; setOpen: (open: boolean) => void };
   onNavigate: (view: ViewId) => void;
   onOpenRooms: () => void;
   onOpenArchive: () => void;

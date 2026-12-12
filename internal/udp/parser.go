@@ -9,18 +9,19 @@ import (
 
 // ParsedData represents parsed packet data for processing
 type ParsedData struct {
-	Header       *packets.PacketHeader
-	Telemetry    *packets.PacketCarTelemetryData
-	LapData      *packets.PacketLapData
-	Motion       *packets.PacketMotionData
-	MotionEx     *packets.PacketMotionExData
-	Session      *packets.PacketSessionData
-	Participants *packets.PacketParticipantsData
-	CarStatus    *packets.PacketCarStatusData
-	CarDamage    *packets.PacketCarDamageData
-	CarSetups    *packets.PacketCarSetupData
+	Header         *packets.PacketHeader
+	Telemetry      *packets.PacketCarTelemetryData
+	LapData        *packets.PacketLapData
+	Motion         *packets.PacketMotionData
+	MotionEx       *packets.PacketMotionExData
+	Session        *packets.PacketSessionData
+	Participants   *packets.PacketParticipantsData
+	CarStatus      *packets.PacketCarStatusData
+	CarDamage      *packets.PacketCarDamageData
+	CarSetups      *packets.PacketCarSetupData
 	TyreSets       *packets.PacketTyreSetsData
 	SessionHistory *packets.PacketSessionHistoryData
+	FinalLapCounts *packets.FinalLapCounts
 	Event          *packets.PacketEventData
 	CarTelemetry2  *packets.PacketCarTelemetry2Data // 2026 Season Pack 전용
 }
@@ -143,6 +144,13 @@ func (p *Parser) Parse(data []byte) (*ParsedData, error) {
 			return nil, err
 		}
 		parsed.CarDamage = carDamage
+
+	case packets.PacketIDFinalClass:
+		laps, err := packets.ParseFinalLapCounts(data, header)
+		if err != nil {
+			return nil, err
+		}
+		parsed.FinalLapCounts = laps
 
 	case packets.PacketIDSessionHistory:
 		sessionHistory, err := packets.ParseSessionHistoryPacket(data, header)

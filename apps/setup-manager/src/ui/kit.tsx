@@ -1,5 +1,7 @@
 import {
   forwardRef,
+  useLayoutEffect,
+  useRef,
   type ButtonHTMLAttributes,
   type CSSProperties,
   type InputHTMLAttributes,
@@ -254,10 +256,18 @@ export function MetricBar({ value, min, max }: { value: number; min: number; max
 }
 
 /** 전면 모달(페어링 게이트·강제 업데이트). */
-export function Modal({ zIndex, children }: { zIndex: number; children: ReactNode }) {
+export function Modal({ label, children }: { label: string; children: ReactNode }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!node) return;
+    node.showModal();
+    return () => node.close();
+  }, []);
+
   return (
-    <div className={styles.overlay} style={{ zIndex }}>
-      <div className={styles.modal}>{children}</div>
-    </div>
+    <dialog ref={dialog} className={styles.modal} aria-label={label} onCancel={event => event.preventDefault()}>
+      {children}
+    </dialog>
   );
 }

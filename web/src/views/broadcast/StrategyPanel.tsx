@@ -1,3 +1,4 @@
+import styles from './BroadcastView.module.css';
 import { MetricTile, PanelTitle } from '../../ui';
 import type { StrategyBoard } from './derive/strategyBoard';
 
@@ -11,7 +12,7 @@ export function StrategyPanel({ strategy }: { strategy: StrategyBoard }) {
   const hasAny = rejoinPosition != null || hasWindow || crossover != null;
 
   return (
-    <div style={{ flex: 1, minHeight: 0, background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: 13, display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <section className={styles.strategy} aria-label="Strategy and pit window">
       <PanelTitle title="Strategy · Pit Window" tone="tertiary" detail="Live game data" />
 
       {!hasAny ? (
@@ -62,6 +63,6 @@ export function StrategyPanel({ strategy }: { strategy: StrategyBoard }) {
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }

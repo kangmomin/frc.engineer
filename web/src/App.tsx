@@ -33,6 +33,10 @@ function App() {
     return () => window.removeEventListener('hashchange', update);
   }, []);
 
+  useEffect(() => {
+    document.documentElement.lang = surface === 'telemetry' && shareToken === null ? 'en' : 'ko';
+  }, [surface, shareToken]);
+
   if (shareToken !== null) return <ScreenBoundary resetKey={shareToken}><SharedRaceAnalysis key={shareToken} token={shareToken} /></ScreenBoundary>;
 
   return (

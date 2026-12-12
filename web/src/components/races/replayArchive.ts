@@ -35,7 +35,9 @@ export interface ReplayMarker {
 export interface RaceArchiveDataSource {
   listRaces: (signal?: AbortSignal) => Promise<RaceListItem[]>;
   loadSummary: (id: string, signal?: AbortSignal) => Promise<RaceSummary>;
-  loadReplay: (id: string, signal?: AbortSignal) => Promise<ReplayBundle>;
+  /** Progress publishes an append-only array. Read only the prefix present at
+   * notification time. The final promise resolves with the complete timeline. */
+  loadReplay: (id: string, signal?: AbortSignal, onProgress?: (bundle: ReplayBundle) => void) => Promise<ReplayBundle>;
 }
 
 export type RaceArchiveOpenMode = 'result' | 'summary' | 'replay';
@@ -130,7 +132,11 @@ export async function loadRaceSummary(id: string, signal?: AbortSignal): Promise
   return response.json() as Promise<RaceSummary>;
 }
 
-export async function loadReplayStream(id: string, signal?: AbortSignal): Promise<ReplayBundle> {
+export async function loadReplayStream(
+  id: string,
+  signal?: AbortSignal,
+  onProgress?: (bundle: ReplayBundle) => void,
+): Promise<ReplayBundle> {
   const response = await fetch(`/api/replay/${encodeURIComponent(id)}`, { signal });
   if (!response.ok) {
     throw new Error(`Replay request failed: ${response.status}`);
@@ -154,24 +160,26 @@ export async function loadReplayStream(id: string, signal?: AbortSignal): Promis
   const decoder = new TextDecoder();
   let buffer = '';
 
-  while (true) {
-    const { done, value } = await reader.read();
-    buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
 
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-
-    for (const line of lines) {
-      parseReplayLine(line, metaRef, frames);
+      const previousCount = frames.length;
+      for (const line of lines) parseReplayLine(line, metaRef, frames);
+      if (done) {
+        if (buffer.trim()) parseReplayLine(buffer, metaRef, frames);
+        break;
+      }
+      if (frames.length > previousCount) onProgress?.({ meta: metaRef.current, frames });
     }
-
-    if (done) {
-      break;
-    }
-  }
-
-  if (buffer.trim().length > 0) {
-    parseReplayLine(buffer, metaRef, frames);
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
 
   return { meta: metaRef.current, frames };

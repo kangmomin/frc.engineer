@@ -177,6 +177,7 @@ export interface LeaderRow {
   teamColor: string;
   rowBg: string;
   name: string;
+  code: string;
   teamShort: string;
   nameColor: string;
   aiShow: boolean;
@@ -453,6 +454,7 @@ export function deriveLeaderboardRows(
       teamColor: getTeamColor(teamId),
       rowBg: rowBackground(tone, i),
       name: displayName,
+      code: codes.get(driver.index) ?? displayName,
       teamShort: getTeamShort(teamId),
       nameColor: isPlayer ? 'var(--accent)' : 'var(--text-primary)',
       aiShow: driver.aiControlled,

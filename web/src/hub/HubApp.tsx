@@ -3,18 +3,20 @@
 // is real: own telemetry (OwnHubDataSource), platform leaderboards, wallet, and
 // the hosted marketplace. Screens render explicit empty states, not demo data.
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { ModalDialog } from '../ui/ModalDialog';
 import { ScreenBoundary } from '../components/ScreenBoundary';
 import './hub.css';
 import { buildTheme, hubCssVars, rowPadFor } from './theme';
-import { relativeTime } from './format';
 import { OwnHubDataSource } from './data/http';
 import { DEFAULT_TRACK_CONTEXT, trackContextFor, trackName } from './data/tracks';
 import type { TrackContext } from './data/tracks';
-import type { HubOverview, HubLedgerEntry, LeaderboardBoard, LeaderboardPosition } from './data/types';
+import { EMPTY_OVERVIEW } from './data/types';
+import type { HubOverview, LeaderboardBoard, LeaderboardPosition } from './data/types';
 import { Sidebar } from './components/Sidebar';
 import type { HubScreen } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import type { RealWallet } from './screens/Overview';
+import { useWallet } from './data/useWallet';
 import { useLeaderboard } from './data/useLeaderboard';
 import { leaderboardContextKey, leaderboardPosition } from './data/leaderboardState';
 import { Guide } from './screens/Guide';
@@ -22,7 +24,7 @@ import { ViewAsBanner } from './components/ViewAsBanner';
 import { UpdateLogs } from './screens/UpdateLogs';
 import { isPlatformConfigured } from './data/platformBase';
 import { PlatformMarket, PlatformSearch } from './data/platform';
-import type { PlatformLedgerEntry, PlatformListingCard } from './data/platform';
+import type { PlatformListingCard } from './data/platform';
 import type { SearchResult } from './search';
 import {
   captureTokenFromFragment, fetchMeWithToken, beginSteamLogin, createPairingCode,
@@ -50,13 +52,14 @@ const Strategy = lazy(() => import('./screens/Strategy').then(module => ({ defau
 
 export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   const t = useMemo(() => buildTheme('#e0a83d', 'light'), []);
-  // Own telemetry summary over HTTP; returns the honest empty state when the
-  // local desktop server is absent (Vercel standalone / remote viewing).
   const dataSource = useMemo(() => new OwnHubDataSource(), []);
   const rowPad = rowPadFor('comfortable');
 
   // "맨 처음 가이드 페이지"는 딥링크가 아닌 Hub 진입의 기본 화면을 뜻한다.
   const [active, setActive] = useState<HubScreen>('guide');
+  const compactNav = useMediaQuery('(max-width: 859px)');
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => { if (!compactNav) setMenuOpen(false); }, [compactNav]);
   const [rankTab, setRankTab] = useState<LeaderboardBoard>('pb');
   // Shared track+format context for the leaderboards and the marketplace browse.
   const [trackCtx, setTrackCtx] = useState<TrackContext>(DEFAULT_TRACK_CONTEXT);
@@ -69,7 +72,7 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   // (including a global-search handoff). The request generation also isolates
   // a previous account's listMyRaces response after login changes.
   const trackContextGeneration = useRef(0);
-  const raceContextRequestGeneration = useRef(0);
+  const [trackResolved, setTrackResolved] = useState(false);
 
   const [overview, setOverview] = useState<HubOverview | null>(null);
   const [rankSelection, setRankSelection] = useState<{ context: string; position: LeaderboardPosition } | null>(null);
@@ -79,7 +82,6 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   const platformConfigured = useMemo(() => isPlatformConfigured(), []);
   const [platformAccount, setPlatformAccount] = useState<PlatformAccount | null>(null);
   const [platformLoading, setPlatformLoading] = useState(platformConfigured);
-  const [realWallet, setRealWallet] = useState<RealWallet | null>(null);
   const [viewAs, setViewAs] = useState<{ actor: PlatformAccount; expiresAt: string } | null>(null);
   const [sessionEpoch, setSessionEpoch] = useState(0);
   const sessionEpochRef = useRef(0);
@@ -88,7 +90,8 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   const [strategyDenied, setStrategyDenied] = useState(false);
   const strategyRefreshGeneration = useRef(0);
   const strategyAllowed = !viewOnly && !strategyDenied && canReadStrategy(platformAccount);
-  const walletGen = useRef(0);
+  const accountId = platformAccount?.id ?? null;
+  const economy = useWallet(platformMkt, platformLoading || sessionBusy ? null : accountId, sessionEpoch, active === 'overview' && !viewOnly);
 
   const advanceSessionEpoch = useCallback(() => {
     const next = ++sessionEpochRef.current;
@@ -99,9 +102,7 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   const clearOwnerState = useCallback(() => {
     setStrategyDenied(false);
     strategyRefreshGeneration.current += 1;
-    walletGen.current += 1;
-    raceContextRequestGeneration.current += 1;
-    setRealWallet(null);
+    setTrackResolved(false);
     setRankSelection(null);
     setOverview(null);
     setHighlightedAccountId(null);
@@ -111,54 +112,45 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
     trackContextGeneration.current += 1;
   }, []);
 
-  // Load the real wallet + ledger for a logged-in account (3D1). refreshWallet is
-  // also handed to the market so a purchase updates the Overview wallet card.
-  // walletGen: 로그아웃 직후 늦게 도착한 in-flight 응답이 지갑을 되살리지 못하도록
-  // 세대 토큰으로 stale 응답을 무시한다.
-  const refreshWallet = useMemo(() => () => {
-    const gen = ++walletGen.current;
-    const epoch = sessionEpochRef.current;
-    if (!platformConfigured || !platformAccount) { setRealWallet(null); return; }
-    void Promise.all([platformMkt.getWallet(), platformMkt.getLedger()])
-      .then(([wallet, ledger]) => {
-        if (gen !== walletGen.current || epoch !== sessionEpochRef.current) return;
-        setRealWallet({ balance: wallet.balance, initialized: wallet.initialized, ledger: ledger.map(toHubLedger) });
-      })
-      .catch(() => { /* keep prior on transient error */ });
-  }, [platformConfigured, platformAccount, platformMkt]);
-
-  useEffect(() => { refreshWallet(); }, [refreshWallet]);
-
+  const [overviewAttempt, setOverviewAttempt] = useState(0);
+  const showOverview = active === 'overview' && !viewOnly && !platformLoading && !sessionBusy;
   useEffect(() => {
-    if (viewOnly) { setOverview(null); return; }
-    let alive = true;
+    if (!showOverview) return;
+    const controller = new AbortController();
     const epoch = sessionEpochRef.current;
-    void dataSource.getOverview().then((d) => { if (alive && epoch === sessionEpochRef.current) setOverview(d); });
-    return () => { alive = false; };
-  }, [dataSource, sessionEpoch, viewOnly]);
+    setOverview(null);
+    void dataSource.getOverview(controller.signal).then((data) => {
+      if (!controller.signal.aborted && epoch === sessionEpochRef.current) setOverview(data);
+    });
+    return () => controller.abort();
+  }, [dataSource, sessionEpoch, showOverview, overviewAttempt]);
 
-  const rankContext = leaderboardContextKey(rankTab, trackCtx.trackId, trackCtx.format, platformAccount?.id ?? null, sessionEpoch);
+  // Wait for the signed-in viewer's track before issuing the first expensive
+  // ranking query. Navigation and explicit track selections cancel this lookup.
+  const needsTrack = showOverview || active === 'rankings' || active === 'market' || active === 'strategy';
+  const trackReady = !platformLoading && !sessionBusy && (!accountId || trackResolved);
+  useEffect(() => {
+    if (!needsTrack || !accountId || trackResolved || platformLoading || sessionBusy) return;
+    const controller = new AbortController();
+    const epoch = sessionEpochRef.current;
+    const generation = trackContextGeneration.current;
+    const current = () => !controller.signal.aborted && epoch === sessionEpochRef.current && generation === trackContextGeneration.current;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+    void platformMkt.listMyRaces(signal).then((races) => {
+      if (current() && races.length) setTrackCtx(trackContextFor(races[0].trackId, races[0].gameFormat));
+    }).catch(() => { /* use the default when there is no recent track */ })
+      .finally(() => { if (current()) setTrackResolved(true); });
+    return () => controller.abort();
+  }, [accountId, needsTrack, platformLoading, platformMkt, sessionBusy, sessionEpoch, trackResolved]);
+
+  // The PB response includes viewer metadata on every page. Keep the first PB
+  // page when moving from Overview to Rankings without a cursor or neighborhood.
+  const board = showOverview ? 'pb' : rankTab;
+  const rankContext = leaderboardContextKey(board, trackCtx.trackId, trackCtx.format, accountId, sessionEpoch);
   const rankPosition = leaderboardPosition(rankContext, rankSelection);
-  const rankings = useLeaderboard(platformMkt, { ...trackCtx, board: rankTab, ...rankPosition }, rankContext, platformConfigured && !platformLoading, sessionEpochRef);
-  // Overview PB metadata has its own query identity, independent of source,
-  // page and selected-driver neighborhood in Rankings.
-  const pbContext = leaderboardContextKey('pb', trackCtx.trackId, trackCtx.format, platformAccount?.id ?? null, sessionEpoch);
-  const overviewPB = useLeaderboard(platformMkt, { ...trackCtx, board: 'pb', limit: 1 }, pbContext, platformConfigured && !platformLoading && !!platformAccount, sessionEpochRef);
-
-  // Once logged in, default the track context to the viewer's most recent race
-  // so the board opens on a track they actually drive. Manual selection wins after.
-  useEffect(() => {
-    if (!platformConfigured || !platformAccount) return;
-    let alive = true;
-    const epoch = sessionEpochRef.current;
-    const requestGeneration = ++raceContextRequestGeneration.current;
-    const contextGeneration = trackContextGeneration.current;
-    void platformMkt.listMyRaces().then((races) => {
-      if (!alive || epoch !== sessionEpochRef.current || requestGeneration !== raceContextRequestGeneration.current || contextGeneration !== trackContextGeneration.current || races.length === 0) return;
-      setTrackCtx(trackContextFor(races[0].trackId, races[0].gameFormat));
-    }).catch(() => { /* keep default context */ });
-    return () => { alive = false; };
-  }, [platformConfigured, platformAccount?.id, platformMkt, sessionEpoch]);
+  const showRanks = active === 'rankings' || (showOverview && !!accountId);
+  const rankings = useLeaderboard(platformMkt, { ...trackCtx, board, ...(showOverview ? {} : rankPosition) },
+    rankContext, platformConfigured && trackReady && showRanks, sessionEpochRef);
 
   const bootstrapSession = useCallback(async () => {
     const epoch = advanceSessionEpoch();
@@ -405,6 +397,7 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
   const ctx = ctxLabel(active, trackCtx);
   const setUserTrackContext = (context: TrackContext) => {
     trackContextGeneration.current += 1;
+    setTrackResolved(true);
     setTrackCtx(trackContextFor(context.trackId, context.format));
     setRankSelection(null);
   };
@@ -447,7 +440,7 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
     setRankSelection({ context: leaderboardContextKey(board, context.trackId, context.format, platformAccount?.id ?? null, sessionEpoch), position: { around: accountId } });
     setActive('rankings');
   };
-  const pbData = overviewPB.data;
+  const pbData = showOverview ? rankings.data : null;
   const rankInfo = platformAccount && pbData?.viewer ? { rank: pbData.viewer.rank, gapMs: pbData.viewerGapToTop10Ms, trackName: trackName(trackCtx.trackId) } : null;
 
   const rootStyle = {
@@ -455,29 +448,41 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
     '--line': t.line, '--panel': t.panel, '--panel2': t.panel2,
     '--t1': t.t1, '--t2': t.t2, '--t3': t.t3,
     '--acc': t.acc, '--accInk': t.accInk,
-    display: 'flex', height: '100vh', overflow: 'hidden',
+    display: 'flex', height: '100dvh', overflow: 'hidden',
     background: t.bg, color: t.t1, fontFamily: FONT,
   } as React.CSSProperties;
 
+  const sidebar = (
+    <Sidebar t={t} active={active} account={platformAccount} viewOnly={viewOnly} strategyDenied={strategyDenied}
+      onNav={(next) => { setMenuOpen(false); setActive(next); }}
+      onLaunchLive={() => { setMenuOpen(false); onLaunchLive(); }} />
+  );
+
   return (
     <div className="hubRoot" style={rootStyle}>
-      <Sidebar t={t} active={active} onNav={setActive} onLaunchLive={onLaunchLive} account={platformAccount} viewOnly={viewOnly} strategyDenied={strategyDenied} />
+      {compactNav ? menuOpen && (
+        <ModalDialog className="hubMenuDialog" label="PitHub 메뉴" onDismiss={() => setMenuOpen(false)}>
+          <button type="button" aria-label="메뉴 닫기" className="hubMenuClose" onClick={() => setMenuOpen(false)}>×</button>
+          {sidebar}
+        </ModalDialog>
+      ) : sidebar}
 
       <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', height: '100%' }}>
-        <TopBar t={t} ctx={ctx} credits={realWallet ? realWallet.balance : null} walletInitialized={realWallet?.initialized} search={platformSearch} onSearchSelect={selectSearchResult} />
+        <TopBar t={t} ctx={ctx} onMenu={compactNav ? () => setMenuOpen(true) : undefined} menuOpen={menuOpen} credits={economy.wallet?.balance ?? null} walletInitialized={economy.wallet?.initialized} onRetryWallet={economy.status === 'error' ? economy.refresh : undefined} search={platformSearch} onSearchSelect={selectSearchResult} />
         {viewAs && platformAccount && <ViewAsBanner t={t} subject={platformAccount} actorPersona={viewAs.actor.persona} expiresAt={viewAs.expiresAt} busy={sessionBusy} onExit={handleExitViewAs} />}
-        <main key={sessionSubtreeKey(viewOnly ? 'view-as' : 'normal', platformAccount?.id ?? null, sessionEpoch)} style={{ flex: 1, minHeight: 0, padding: 24, overflow: 'auto' }}>
+        <main className="hubMain" key={sessionSubtreeKey(viewOnly ? 'view-as' : 'normal', platformAccount?.id ?? null, sessionEpoch)} style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
           <UpdateLogs t={t} active={active === 'updates'} configured={platformConfigured} account={platformAccount} ready={!platformLoading && !sessionBusy} market={platformMkt} viewOnly={viewOnly} />
           <ScreenBoundary resetKey={active} onBack={() => setActive('guide')}>
           {active === 'guide' && <Guide t={t} onLaunchLive={onLaunchLive} onGoOverview={() => setActive('overview')} viewOnly={viewOnly} />}
 
           {active === 'overview' && (viewOnly ? (
             <Placeholder t={t} title="OVERVIEW" note="View As에서는 이 PC의 로컬 텔레메트리·리플레이를 대상 사용자 데이터로 표시하지 않습니다." />
-          ) : overview ? (
+          ) : showOverview ? (
             <Overview
-              t={t} data={overview} wallet={realWallet} persona={platformAccount?.persona} rankInfo={rankInfo}
-              rankStatus={!platformConfigured ? 'unconfigured' : platformLoading ? 'loading' : !platformAccount ? 'anonymous' : overviewPB.status}
-              rankError={overviewPB.error} onRetryRank={overviewPB.retry}
+              t={t} data={overview ?? { ...EMPTY_OVERVIEW, localStatus: 'loading' }} onRetryLocal={() => setOverviewAttempt((n) => n + 1)}
+              economy={economy} persona={platformAccount?.persona} rankInfo={rankInfo}
+              rankStatus={!platformConfigured ? 'unconfigured' : platformLoading ? 'loading' : !platformAccount ? 'anonymous' : rankings.status}
+              rankError={rankings.error} onRetryRank={rankings.retry}
               onGoRankings={() => { if (platformAccount) openDriverRanking(platformAccount.id, trackCtx.trackId, trackCtx.format, 'pb'); }}
               onGoMarket={() => setActive('market')} onGoAnalysis={() => setActive('analysis')}
             />
@@ -497,15 +502,15 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
             />
           )}
 
-          {active === 'market' && (
+          {active === 'market' && (trackReady ? (
             <MarketManage
               t={t} configured={platformConfigured} account={platformAccount}
               market={platformMkt} trackCtx={trackCtx} onSetTrackCtx={setManualTrackCtx}
-              onEconomyChange={refreshWallet}
+              onEconomyChange={economy.refresh}
               searchBuyer={searchBuyer} onSearchBuyerOpened={() => setSearchBuyer(null)}
               viewOnly={viewOnly}
             />
-          )}
+          ) : <Loading t={t} />)}
 
           {active === 'profile' && (
             <Profile
@@ -520,7 +525,7 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
             />
           )}
 
-          {active === 'strategy' && (strategyAllowed ? (
+          {active === 'strategy' && (!trackReady ? <Loading t={t} /> : strategyAllowed ? (
             <Strategy track={trackCtx} onSetTrack={setManualTrackCtx} onDenied={handleStrategyDenied} />
           ) : <section><h2>전략 실험실</h2><p>전략 조회 권한이 필요합니다. 관리자에게 권한을 요청하세요.</p><button onClick={() => void refreshStrategyAccess()}>권한 다시 확인</button></section>)}
 
@@ -584,26 +589,6 @@ export function HubApp({ onLaunchLive }: { onLaunchLive: () => void }) {
       </div>
     </div>
   );
-}
-
-const LEDGER_LABEL: Record<string, string> = {
-  grant: '가입 보너스',
-  purchase: '구매',
-  sale: '판매 수익',
-  fee: '수수료',
-  sink_unlock: '분석 unlock',
-};
-
-// toHubLedger maps a raw platform ledger row to the Overview's display shape.
-// 3D1 settles immediately, so every real entry is 'settled' (no escrow).
-function toHubLedger(e: PlatformLedgerEntry): HubLedgerEntry {
-  const atMs = Date.parse(e.createdAt);
-  return {
-    label: LEDGER_LABEL[e.kind] ?? e.kind,
-    sub: Number.isNaN(atMs) ? e.ref : relativeTime(atMs, Date.now()),
-    amount: e.amount,
-    state: 'settled',
-  };
 }
 
 function ctxLabel(active: HubScreen, trackCtx: TrackContext): string {

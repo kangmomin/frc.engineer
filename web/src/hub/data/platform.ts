@@ -572,8 +572,8 @@ export class PlatformMarket {
     return okJson(res, '피트로스 평균');
   }
 
-  async listMyRaces(): Promise<PlatformSellableRace[]> {
-    return okJson(await pfetch('/me/races'), '내 레이스');
+  async listMyRaces(signal?: AbortSignal): Promise<PlatformSellableRace[]> {
+    return okJson(await pfetch('/me/races', { signal }), '내 레이스');
   }
 
   // --- Owner race analysis (no HTML document or client-side cache) ---
@@ -667,6 +667,16 @@ export class PlatformMarket {
     return okJson(await pfetch('/me/listings'), '내 리스팅');
   }
 
+  async listMyPurchases(signal?: AbortSignal): Promise<PlatformListingCard[]> {
+    return okJson(await pfetch('/me/purchases', { signal, cache: 'no-store' }), '구매 내역 조회');
+  }
+
+  async purchasedSnapshot(listingId: string, signal?: AbortSignal): Promise<PlatformListingDetail['payload']> {
+    const res = await pfetch('/me/purchases/' + encodeURIComponent(listingId), { signal, cache: 'no-store' });
+    if (res.status === 404) throw new ListingError('not-found', '구매 내역을 다시 확인해 주세요.');
+    return (await okJson<Pick<PlatformListingDetail, 'payload'>>(res, '구매 상품 조회')).payload;
+  }
+
   async createListing(input: CreateListingInput): Promise<string> {
     const res = await pfetch('/listings', {
       method: 'POST',
@@ -724,12 +734,12 @@ export class PlatformMarket {
 
   // --- Phase 3D1 economy ---
 
-  async getWallet(): Promise<PlatformWallet> {
-    return okJson<PlatformWallet>(await pfetch('/wallet'), '지갑');
+  async getWallet(signal?: AbortSignal): Promise<PlatformWallet> {
+    return okJson<PlatformWallet>(await pfetch('/wallet', { signal, cache: 'no-store' }), '지갑');
   }
 
-  async getLedger(): Promise<PlatformLedgerEntry[]> {
-    return okJson(await pfetch('/ledger'), '원장');
+  async getLedger(signal?: AbortSignal): Promise<PlatformLedgerEntry[]> {
+    return okJson(await pfetch('/ledger', { signal, cache: 'no-store' }), '원장');
   }
 
   // browse lists active listings of a kind by track+format (public). A missing

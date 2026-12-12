@@ -98,11 +98,15 @@ func (e *Engine) Ask(ctx context.Context, question string) Answer {
 	ans.Intent = ans.KeywordMatch
 
 	e.mu.Lock()
-	client, mode := e.decider, e.settings.Decision.Mode
+	client, mode, session := e.decider, e.settings.Decision.Mode, e.sessionCtx
 	e.mu.Unlock()
 	if client != nil && mode != decision.ModeOff && question != "" {
 		start := time.Now()
-		resp, err := client.Ask(ctx, map[string]any{"question": question}, intentQuestion())
+		request, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(session, cancel)
+		defer stop()
+		defer cancel()
+		resp, err := client.Ask(request, map[string]any{"question": question}, intentQuestion())
 		rec := DecisionRecord{At: e.cfg.Now(), Mode: string(mode), Kind: "intent", Input: question,
 			RuleAction: "answered:" + ans.KeywordMatch, ModelAction: "intent", LatencyMs: time.Since(start).Milliseconds()}
 		if err != nil {
@@ -117,6 +121,10 @@ func (e *Engine) Ask(ctx context.Context, question string) Answer {
 			}
 		}
 		e.mu.Lock()
+		if session.Err() != nil || ctx.Err() != nil {
+			e.mu.Unlock()
+			return ans
+		}
 		if rec.Error != "" {
 			e.deciderErr = rec.Error
 		}
@@ -125,6 +133,10 @@ func (e *Engine) Ask(ctx context.Context, question string) Answer {
 	}
 
 	e.mu.Lock()
+	if session.Err() != nil || ctx.Err() != nil {
+		e.mu.Unlock()
+		return ans
+	}
 	now := e.cfg.Now()
 	p := newPhrases(e.settings.Language)
 	switch {

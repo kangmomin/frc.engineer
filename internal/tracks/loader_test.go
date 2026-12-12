@@ -105,3 +105,31 @@ func writeTrackFile(t *testing.T, path string) {
 		t.Fatalf("failed to write %s: %v", path, err)
 	}
 }
+
+func TestNewTrackStoreEmptyThenRecorded(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tracks")
+	store := NewTrackStore(dir)
+	if store.Get(5) != nil {
+		t.Fatal("unexpected track on first run")
+	}
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "monaco_recorded.txt")
+	body := `Monaco
+dist,pos_z,pos_x,pos_y,drs,sector
+0,NaN,0,0,0,1
+1,4,+Inf,0,0,1
+2,2,3,0,0,1
+`
+	if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store.LoadSingle(5, file)
+	for _, s := range []*TrackStore{store, NewTrackStore(dir)} {
+		track := s.Get(5)
+		if track == nil || len(track.Points) != 1 || track.MinX != 3 || track.MaxZ != 2 {
+			t.Fatalf("invalid track after recording: %+v", track)
+		}
+	}
+}

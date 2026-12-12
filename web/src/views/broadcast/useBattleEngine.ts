@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { DriverInfo } from '../../types/telemetry';
 import { driverCanArmDrs } from '../../utils/raceDisplay';
 import { battleConfidence, ratePerLapMs, rangeLabel, trendFromSlope } from './battleMath';
@@ -86,7 +86,8 @@ function neutralizedLabel(safetyCar: string | undefined): string {
  * 않으면 히스토리에서 완전히 제거한다(stale sweep).
  */
 export function useBattleEngine(
-  drivers: DriverInfo[],
+  // BroadcastView already orders this same snapshot for the standings.
+  sorted: readonly DriverInfo[],
   sessionKey: string,
   epoch: number,
   is2026: boolean,
@@ -97,19 +98,20 @@ export function useBattleEngine(
   const [result, setResult] = useState<{ identity: string; battles: BattleInfo[] }>({ identity, battles: [] });
 
   // 세션 변경/리스타트·리플레이 rewind(epoch bump) 시 히스토리 전체 리셋.
-  useEffect(() => {
+  useLayoutEffect(() => {
     historyRef.current = new Map();
   }, [sessionKey, epoch]);
 
-  useEffect(() => {
-    if (drivers.length < 2) {
+  // Commit gaps together with the standings. A passive effect would paint
+  // the old battle pairs once, then lay out and paint the same frame again.
+  useLayoutEffect(() => {
+    if (sorted.length < 2) {
       setResult({ identity, battles: [] });
       return;
     }
 
     const now = Date.now();
     const history = historyRef.current;
-    const sorted = [...drivers].sort((a, b) => a.position - b.position);
     const neutralized = isFieldNeutralized(safetyCar);
 
     const frameKeys = new Set<string>();
@@ -213,7 +215,7 @@ export function useBattleEngine(
       .sort((a, b) => a.forPosition - b.forPosition);
 
     setResult({ identity, battles: top });
-  }, [drivers, identity, is2026, safetyCar]);
+  }, [sorted, identity, is2026, safetyCar]);
 
   return result.identity === identity ? result.battles : [];
 }

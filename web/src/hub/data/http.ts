@@ -1,8 +1,4 @@
-// FRC Engineer Hub — HTTP-backed own-data source.
-// Sources the user's OWN data (recent sessions, season best, session counts)
-// from the backend's /api/hub/overview. When the backend is unreachable, the
-// own data is empty, or a session list is missing, it returns the honest empty
-// overview (EMPTY_OVERVIEW) — never demo data.
+// The local archive is independent of the signed-in platform account.
 import type { HubDataSource, HubOverview } from './types';
 import { EMPTY_OVERVIEW } from './types';
 
@@ -30,30 +26,44 @@ interface OwnOverview {
 }
 
 export class OwnHubDataSource implements HubDataSource {
-  async getOverview(): Promise<HubOverview> {
-    try {
-      const res = await fetch(OVERVIEW_URL);
-      if (!res.ok) {
-        console.warn('hub overview: unavailable, showing empty', res.status);
-        return EMPTY_OVERVIEW;
-      }
-      const own = (await res.json()) as OwnOverview;
-      if (!own.recentSessions?.length) return EMPTY_OVERVIEW; // fresh/empty local
+  async getOverview(signal?: AbortSignal): Promise<HubOverview> {
+    const offline: HubOverview = { ...EMPTY_OVERVIEW, localStatus: 'offline' };
+    const error: HubOverview = { ...EMPTY_OVERVIEW, localStatus: 'error' };
+    if (import.meta.env.MODE === 'remote') return offline;
 
+    let res: Response;
+    try {
+      res = await fetch(OVERVIEW_URL, {
+        headers: { Accept: 'application/json' },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      });
+    } catch (cause) {
+      if (!signal?.aborted) console.warn('hub overview: local service unavailable', cause);
+      return offline;
+    }
+    // Static hosting can serve index.html with a 200 for every missing route.
+    if (res.status === 404 || res.status === 405 || res.headers?.get('content-type')?.includes('text/html')) return offline;
+    if (!res.ok) {
+      console.warn('hub overview: local service error', res.status);
+      return error;
+    }
+    try {
+      const own = (await res.json()) as OwnOverview;
+      if (!Array.isArray(own?.recentSessions) || !Number.isInteger(own.sessionCount) ||
+          !Number.isInteger(own.sessionsThisWeek) || !Number.isFinite(own.seasonBestMs) ||
+          typeof own.seasonBestTrack !== 'string' || own.recentSessions.some((s) =>
+            typeof s?.track !== 'string' || typeof s.type !== 'string' || !Number.isFinite(s.atMs) ||
+            !Number.isFinite(s.pos) || !Number.isFinite(s.lapMs))) return error;
+      if (!own.recentSessions.length) return EMPTY_OVERVIEW;
       return {
         verifiedSessions: own.sessionCount,
         verifiedSessionsDelta: own.sessionsThisWeek,
         seasonBestMs: own.seasonBestMs,
         seasonBestTrack: own.seasonBestTrack,
-        recentSessions: own.recentSessions.map((s) => ({
-          ...s,
-          state: 'valid' as const,
-          crDelta: 0,
-        })),
+        recentSessions: own.recentSessions.map((s) => ({ ...s, state: 'valid' as const, crDelta: 0 })),
       };
-    } catch (e) {
-      console.warn('hub overview: unavailable, showing empty', e);
-      return EMPTY_OVERVIEW;
+    } catch {
+      return error;
     }
   }
 }

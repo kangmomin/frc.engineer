@@ -289,3 +289,14 @@ func TestStrategyCaptureFlagsPlayerCollisionAndPenaltyEvents(t *testing.T) {
 		}
 	}
 }
+
+func TestStrategyCollisionWithOtherCarsDoesNotExcludePlayer(t *testing.T) {
+	c := &strategyCapture{}
+	c.reset(123, 7)
+	c.current = &strategyLapCapture{flags: map[string]bool{}}
+	header := &packets.PacketHeader{SessionUID: 123, PlayerCarIndex: 7, SessionTime: 10}
+	c.observe(&udp.ParsedData{Header: header, Event: &packets.PacketEventData{EventStringCode: packets.EventCollision, EventDetails: &packets.CollisionEvent{Vehicle1Idx: 3, Vehicle2Idx: 2}}})
+	if c.current.flags["incident"] {
+		t.Fatal("unrelated collision excluded player")
+	}
+}

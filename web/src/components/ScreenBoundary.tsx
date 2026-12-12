@@ -3,6 +3,7 @@ import { Component, Suspense, type ReactNode } from 'react';
 interface Props {
   children: ReactNode;
   onBack?: () => void;
+  wrapFallback?: (content: ReactNode) => ReactNode;
 }
 
 class ScreenErrorBoundary extends Component<Props, { failed: boolean }> {
@@ -14,7 +15,7 @@ class ScreenErrorBoundary extends Component<Props, { failed: boolean }> {
 
   render() {
     if (!this.state.failed) return this.props.children;
-    return (
+    const message = (
       <div role="alert" style={{ padding: 24, fontFamily: 'system-ui,sans-serif' }}>
         <p>화면을 불러오지 못했습니다. 연결을 확인한 뒤 새로고침해 주세요.</p>
         <div style={{ display: 'flex', gap: 12 }}>
@@ -23,15 +24,17 @@ class ScreenErrorBoundary extends Component<Props, { failed: boolean }> {
         </div>
       </div>
     );
+    return this.props.wrapFallback?.(message) ?? message;
   }
 }
 
 // Keep connection and account state outside this boundary. Only the selected
 // screen resets when navigation changes; failed imports can be retried by reload.
-export function ScreenBoundary({ resetKey, children, onBack }: Props & { resetKey: string }) {
+export function ScreenBoundary({ resetKey, children, onBack, wrapFallback }: Props & { resetKey: string }) {
+  const loading = <div role="status" style={{ padding: 24 }}>화면을 불러오는 중…</div>;
   return (
-    <ScreenErrorBoundary key={resetKey} onBack={onBack}>
-      <Suspense fallback={<div role="status" style={{ padding: 24 }}>화면을 불러오는 중…</div>}>
+    <ScreenErrorBoundary key={resetKey} onBack={onBack} wrapFallback={wrapFallback}>
+      <Suspense fallback={wrapFallback?.(loading) ?? loading}>
         {children}
       </Suspense>
     </ScreenErrorBoundary>

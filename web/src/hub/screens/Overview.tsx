@@ -8,17 +8,10 @@ import { topTenDescription } from '../data/leaderboardState';
 import type { HubTheme } from '../theme';
 import { rgba } from '../theme';
 import { msToTime, relativeTime, signed } from '../format';
+import type { WalletView } from '../data/useWallet';
 import type { HubOverview, HubSession, HubLedgerEntry } from '../data/types';
 
 const MONO = "'JetBrains Mono',monospace";
-
-// RealWallet is the logged-in account's actual platform balance and ledger
-// (Phase 3D1). Absent (logged out) → the wallet card shows a login prompt.
-export interface RealWallet {
-  balance: number;
-  initialized: boolean;
-  ledger: HubLedgerEntry[];
-}
 
 // RankInfo is the viewer's standing on the currently selected track's all-session PB board,
 // derived from the live leaderboard. Absent when logged out or not yet ranked.
@@ -33,7 +26,8 @@ interface Props {
   data: HubOverview;
   onGoMarket: () => void;
   onGoAnalysis: () => void;
-  wallet?: RealWallet | null;
+  onRetryLocal?: () => void;
+  economy?: WalletView;
   // Logged-in account's display name for the banner greeting. Absent (logged
   // out / not yet loaded) → generic greeting.
   persona?: string | null;
@@ -44,9 +38,13 @@ interface Props {
   onGoRankings?: () => void;
 }
 
-export function Overview({ t, data, onGoMarket, onGoAnalysis, wallet, persona, rankInfo, rankStatus, rankError, onRetryRank, onGoRankings }: Props) {
+export function Overview({ t, data, onGoMarket, onGoAnalysis, onRetryLocal, economy, persona, rankInfo, rankStatus, rankError, onRetryRank, onGoRankings }: Props) {
   // Real sessions carry true epoch timestamps, so relative time uses the real clock.
   const now = Date.now();
+  const wallet = economy?.wallet;
+  const localMessage = data.localStatus === 'offline' ? '로컬 저장 서비스에 연결되지 않았습니다.'
+    : data.localStatus === 'error' ? '로컬 기록을 읽지 못했습니다.'
+    : data.localStatus === 'loading' ? '로컬 기록을 확인하는 중…' : '';
   return (
     <section>
       {/* season banner */}
@@ -77,16 +75,18 @@ export function Overview({ t, data, onGoMarket, onGoAnalysis, wallet, persona, r
         )}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 344px', gap: 20, alignItems: 'start' }}>
+      <div className="hubOverviewGrid">
         {/* LEFT */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20, minWidth: 0 }}>
           {/* stat cards — real own-data only */}
-          <div style={{ display: 'grid', gridTemplateColumns: rankInfo ? 'repeat(3,1fr)' : 'repeat(2,1fr)', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(150px, 100%), 1fr))', gap: 12 }}>
+            {!localMessage && <>
             <StatCard t={t} label="LOCAL SESSIONS" value={String(data.verifiedSessions)} valueColor={t.t1}
               foot={data.verifiedSessionsDelta > 0 ? `▲ 이번 주 ${signed(data.verifiedSessionsDelta)}` : '이번 주 신규 없음'}
               footColor={data.verifiedSessionsDelta > 0 ? t.ok : t.t2} />
             <StatCard t={t} label="SEASON BEST" value={data.seasonBestMs > 0 ? msToTime(data.seasonBestMs) : '—'} valueColor={t.sbest}
               foot={data.seasonBestTrack || '기록 없음'} footColor={t.t2} />
+            </>}
             {rankInfo && (
               <StatCard t={t} label={`${rankInfo.trackName.toUpperCase()} PB`} value={`P${rankInfo.rank}`} valueColor={t.accInk}
                 foot={topTenDescription(rankInfo.rank, rankInfo.gapMs)} footColor={t.t2} />
@@ -99,7 +99,17 @@ export function Overview({ t, data, onGoMarket, onGoAnalysis, wallet, persona, r
               <div style={{ fontFamily: MONO, fontSize: 11, letterSpacing: '.14em', color: t.t2, fontWeight: 600 }}>RECENT SESSIONS</div>
               <div style={{ fontFamily: MONO, fontSize: 10, color: t.t3 }}>로컬 저장 세션</div>
             </div>
-            {data.recentSessions.length === 0 ? (
+            {localMessage ? (
+              <div role="status" style={{ padding: '20px 18px', fontSize: 13, color: t.t2, lineHeight: 1.6 }}>
+                {localMessage}
+                {data.localStatus !== 'loading' && (
+                  <div>
+                    <button className="hubRetry" onClick={onGoAnalysis}>플랫폼 기록 보기</button>
+                    {onRetryLocal && import.meta.env.MODE !== 'remote' && <button className="hubRetry" onClick={onRetryLocal}>로컬 기록 다시 시도</button>}
+                  </div>
+                )}
+              </div>
+            ) : data.recentSessions.length === 0 ? (
               <div style={{ padding: '28px 18px 32px', textAlign: 'center', fontSize: 12.5, color: t.t3, lineHeight: 1.6 }}>
                 아직 세션이 없습니다.<br />로컬에 기록한 F1 세션을 저장하면 여기에 표시됩니다.
               </div>
@@ -123,17 +133,29 @@ export function Overview({ t, data, onGoMarket, onGoAnalysis, wallet, persona, r
                   <span style={{ fontSize: 11, color: t.t3, paddingBottom: 4 }}>spendable</span>
                 </div>
                 <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-                  <button onClick={onGoAnalysis} style={{ flex: 1, background: t.acc, color: t.onAcc, border: 0, borderRadius: 8, padding: 10, fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>분석 unlock</button>
+                  <button onClick={onGoAnalysis} style={{ flex: 1, background: t.acc, color: t.onAcc, border: 0, borderRadius: 8, padding: 10, fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>기록 분석</button>
                   <button onClick={onGoMarket} style={{ flex: 1, background: 'transparent', color: t.t1, border: `1px solid ${t.line2}`, borderRadius: 8, padding: 10, fontSize: 12, fontWeight: 600, cursor: 'pointer' }}>마켓 열기</button>
                 </div>
                 <div style={{ marginTop: 16, borderTop: `1px solid ${t.linesoft}`, paddingTop: 6 }}>
-                  {wallet.ledger.length === 0 ? (
+                  {economy?.ledger === undefined ? (
+                    <div role="status" style={{ fontSize: 13, color: t.t2 }}>거래 내역을 불러오는 중…</div>
+                  ) : economy.ledger === null ? (
+                    <div role="alert" style={{ fontSize: 13, color: t.t2 }}>
+                      거래 내역을 불러오지 못했습니다. <button className="hubRetry" onClick={economy.retryLedger}>거래 내역 다시 시도</button>
+                    </div>
+                  ) : economy.ledger.length === 0 ? (
                     <div style={{ fontFamily: MONO, fontSize: 10.5, color: t.t3, padding: '8px 0' }}>거래 내역 없음</div>
                   ) : (
-                    wallet.ledger.map((l, i) => <LedgerRow key={i} t={t} l={l} />)
+                    economy.ledger.map((l, i) => <LedgerRow key={i} t={t} l={l} />)
                   )}
                 </div>
               </>
+            ) : economy?.status === 'loading' ? (
+              <div role="status" style={{ color: t.t2, fontSize: 13 }}>잔액을 불러오는 중…</div>
+            ) : economy?.status === 'error' ? (
+              <div role="alert" style={{ color: t.t2, fontSize: 13 }}>
+                잔액을 불러오지 못했습니다. <button className="hubRetry" onClick={economy.refresh}>잔액 다시 시도</button>
+              </div>
             ) : wallet ? (
               <div style={{ fontSize: 12.5, color: t.t3, lineHeight: 1.6, padding: '6px 0 4px' }}>
                 이 계정의 크레딧 지갑은 미개설 상태입니다.

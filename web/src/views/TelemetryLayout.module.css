@@ -1,0 +1,140 @@
+/* Live screens share a single viewport. Narrow windows scroll the whole view,
+   while each wide table owns its horizontal scrolling. */
+.view {
+  --space: 11px;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: var(--space);
+  overflow: auto;
+}
+
+.header, .waiting {
+  position: relative;
+  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(190px, 19vw, 280px) minmax(max-content, 1fr);
+  align-items: center;
+  gap: 18px;
+  background: var(--bg-panel);
+  border: 1px solid var(--bg-panel-border);
+  border-radius: var(--radius-lg);
+  padding: 11px 18px;
+  box-shadow: var(--shadow-panel);
+}
+
+.waiting { display: flex; flex-wrap: wrap; }
+.heading, .info, .clock {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 13px;
+}
+.heading nav { flex: none; }
+.title { min-width: 0; }
+.title > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clock { flex-direction: column; gap: 5px; }
+.counter {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.counter > :first-child { font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; }
+.counter strong { font: italic 700 30px/1 var(--font-racing); color: var(--accent); }
+.counter b { font: 700 16px var(--font-racing); }
+.progress { width: 100%; height: 5px; background: rgba(132, 147, 150, .18); border-radius: 3px; overflow: hidden; }
+.progress > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-lime)); box-shadow: var(--shadow-glow); }
+.info { justify-content: flex-end; white-space: nowrap; }
+
+.race, .quali, .broadcast {
+  flex: 1;
+  min-height: 420px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 306px;
+  gap: var(--space);
+}
+.quali { grid-template-columns: minmax(0, 1fr) 312px; }
+.broadcast {
+  grid-template-columns: min(35%, 430px) minmax(0, 1fr) min(29.5%, 366px);
+  min-height: 510px;
+}
+.race > *, .quali > *, .broadcast > * { min-width: 0; }
+
+.standings, .details, .central, .feed {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space);
+}
+.details { overflow-y: auto; gap: 9px; }
+.details > * { flex-shrink: 0; }
+.central { container: battles / size; }
+.feed { overflow-y: auto; }
+
+@media (max-width: 1279px), (max-height: 780px) {
+  .view { --space: 8px; padding: 10px; }
+  .header, .waiting { padding: 8px 12px; gap: 12px; }
+  .info, .heading { gap: 8px; }
+}
+
+@media (max-width: 1110px) {
+  .settingsLabel { display: none; }
+  .header { grid-template-columns: minmax(0, 1fr) 188px max-content; }
+}
+
+@media (max-width: 970px) {
+  .header { grid-template-columns: minmax(0, 1fr) auto; gap: 9px 16px; }
+  .heading { grid-column: 1 / -1; justify-content: space-between; }
+  .title { text-align: right; }
+  .clock { max-width: 300px; }
+  .broadcast { flex: none; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(605px, 1fr) auto; }
+  .feed { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; }
+  .feed > :first-child { grid-row: span 2; max-height: 290px; }
+}
+
+@media (max-width: 859px) {
+  .view { padding: 8px 8px max(20px, env(safe-area-inset-bottom)); }
+  .race, .quali { flex: none; grid-template-columns: minmax(0, 1fr); }
+  .standings, .quali > :first-child { height: clamp(480px, 74dvh, 800px); }
+  .details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); align-items: start; overflow: visible; }
+}
+
+@media (max-width: 679px) {
+  .view { --space: 8px; }
+  .header, .waiting { padding: 8px; grid-template-columns: minmax(0, 1fr) auto; gap: 9px; }
+  .heading { display: contents; }
+  .heading nav, .info { grid-column: 1 / -1; }
+  .title { text-align: left; }
+  .clock { justify-self: end; }
+  .info { justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .info .divider { display: none; }
+  .settings { min-height: 36px; }
+  .broadcast { flex: none; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .central { container-type: normal; }
+  .feed { display: flex; overflow: visible; }
+  .feed > :first-child { flex: auto; min-height: 155px; }
+  .settingsLabel { display: inline; }
+}
+
+@media (max-width: 460px) {
+  .settingsLabel { display: none; }
+  .header .info > * { font-variant-numeric: tabular-nums; }
+}
+
+/* Leave the intercom toggle a permanent place below the right column. */
+@media (min-width: 860px) {
+  [data-intercom-visible] .details { margin-bottom: 48px; }
+}
+@media (min-width: 971px) {
+  [data-intercom-visible] .feed { margin-bottom: 48px; }
+}
+@media (max-width: 970px) {
+  [data-intercom-visible] .view { padding-bottom: max(62px, calc(54px + env(safe-area-inset-bottom))); }
+}

@@ -29,9 +29,14 @@ interface TelemetryState {
   roomGeneration: number;
   resetRoom: () => void;
 
+  // Relative monotonic times, unaffected by ping, positions and replay.
+  liveReceivedAt: number | null;
+  liveInputAt: number | null;
+  sessionEnded: boolean;
+
   // Telemetry core
   pitwallState: PitwallState | null;
-  setPitwallState: (state: PitwallState | null) => void;
+  setPitwallState: (state: PitwallState | null, receivedAt?: number) => void;
   updatePositions: (positions: CarPosition[]) => void;
   applyReplayFrame: (frame: {
     pitwall: PitwallState;
@@ -55,12 +60,12 @@ interface TelemetryState {
 const MAX_NOTIFICATIONS = 50;
 let liveSessionUid = '';
 
-// 리플레이 진입(false→true) 시점의 라이브 상태 스냅샷 — 재생 종료 시 복원해
-// 리플레이 프레임이 라이브 상태를 오염시키지 않도록 한다.
-let liveSnapshot: {
-  pitwallState: PitwallState | null;
-  raceControlNotifications: RaceControlNotification[];
-} | null = null;
+// During playback, keep the latest live frame and final result off screen.
+// Position deltas can be skipped. Losing the one-shot SEND cannot be repaired
+// by waiting for the next telemetry tick.
+type LiveSnapshot = Pick<TelemetryState,
+  'pitwallState' | 'raceControlNotifications' | 'raceResult' | 'sessionEnded' | 'liveReceivedAt' | 'liveInputAt'>;
+let liveSnapshot: LiveSnapshot | null = null;
 
 export const useTelemetryStore = create<TelemetryState>((set) => ({
   connectionState: 'disconnected',
@@ -69,12 +74,18 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   setConnectionMode: (mode) => set({ connectionMode: mode }),
   playbackActive: false,
   replayContext: null,
+  liveReceivedAt: null,
+  liveInputAt: null,
+  sessionEnded: false,
   roomGeneration: 0,
   resetRoom: () => {
     liveSnapshot = null;
     liveSessionUid = '';
     set((state) => ({
       roomGeneration: state.roomGeneration + 1,
+      liveReceivedAt: null,
+      liveInputAt: null,
+      sessionEnded: false,
       connectionState: 'disconnected',
       playbackActive: false,
       replayContext: null,
@@ -91,31 +102,39 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
         liveSnapshot = {
           pitwallState: state.pitwallState,
           raceControlNotifications: state.raceControlNotifications,
+          raceResult: state.raceResult,
+          sessionEnded: state.sessionEnded,
+          liveReceivedAt: state.liveReceivedAt,
+          liveInputAt: state.liveInputAt,
         };
-        return { playbackActive: true };
+        return { playbackActive: true, raceResult: null };
       }
       const restored = liveSnapshot;
       liveSnapshot = null;
-      if (!restored) return { playbackActive: false, replayContext: null };
-      return {
-        playbackActive: false,
-      replayContext: null,
-        pitwallState: restored.pitwallState,
-        raceControlNotifications: restored.raceControlNotifications,
-      };
+      return { ...restored, playbackActive: false, replayContext: null };
     }),
 
   pitwallState: null,
-  setPitwallState: (pitwallState) => set((state) => {
-    const previousUid = liveSessionUid || state.pitwallState?.sessionUid || state.pitwallState?.session?.sessionUid;
+  setPitwallState: (pitwallState, receivedAt = performance.now()) => set((state) => {
+    const previous = liveSnapshot ?? state;
+    const previousUid = liveSessionUid || previous.pitwallState?.sessionUid || previous.pitwallState?.session?.sessionUid;
     const nextUid = pitwallState?.sessionUid ?? pitwallState?.session?.sessionUid;
     const changed = Boolean(previousUid && nextUid && previousUid !== nextUid);
     if (nextUid) liveSessionUid = nextUid;
-    return { pitwallState, ...(changed ? { raceControlNotifications: [], raceResult: null } : {}) };
+    const age = pitwallState?.lapInputAgeMs ?? 0;
+    const next = {
+      pitwallState,
+      liveReceivedAt: pitwallState ? receivedAt : null,
+      liveInputAt: pitwallState && age >= 0 && Number.isFinite(age) ? receivedAt - age : null,
+      ...(changed ? { raceControlNotifications: [], raceResult: null, sessionEnded: false } : {}),
+    };
+    if (!liveSnapshot) return next;
+    Object.assign(liveSnapshot, next);
+    return state;
   }),
   updatePositions: (positions) =>
     set((state) => {
-      if (!state.pitwallState) return state;
+      if (state.playbackActive || !state.pitwallState) return state;
       return { pitwallState: { ...state.pitwallState, positions } };
     }),
   applyReplayFrame: (frame, context) =>
@@ -128,17 +147,28 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
   raceControlNotifications: [],
   addRaceControlNotification: (notification) =>
     set((state) => {
-      if (state.raceControlNotifications.some((n) => n.id === notification.id)) {
-        return state;
-      }
-      const updated = [notification, ...state.raceControlNotifications];
-      return { raceControlNotifications: updated.slice(0, MAX_NOTIFICATIONS) };
+      const current = (liveSnapshot ?? state).raceControlNotifications;
+      if (current.some((n) => n.id === notification.id)) return state;
+      const updated = [notification, ...current].slice(0, MAX_NOTIFICATIONS);
+      if (!liveSnapshot) return { raceControlNotifications: updated };
+      liveSnapshot.raceControlNotifications = updated;
+      return state;
     }),
   setRaceControlNotifications: (notifications) =>
     set({ raceControlNotifications: notifications.slice(0, MAX_NOTIFICATIONS) }),
 
   raceResult: null,
-  setRaceResult: (result) => set({ raceResult: result }),
+  setRaceResult: (result) => set((state) => {
+    const exactUid = result.sessionKey || (Number.isSafeInteger(result.sessionUID) && result.sessionUID > 0 ? String(result.sessionUID) : '');
+    if (liveSessionUid && exactUid && exactUid !== liveSessionUid) return state;
+    const final = result.detail?.finalizeTrigger === 'SEND';
+    if ((liveSnapshot ?? state).sessionEnded && !final) return state;
+    if (!liveSessionUid && exactUid) liveSessionUid = exactUid;
+    if (!liveSnapshot) return { raceResult: result, sessionEnded: final };
+    liveSnapshot.raceResult = result;
+    liveSnapshot.sessionEnded = final;
+    return state;
+  }),
   clearRaceResult: () => set({ raceResult: null }),
 
   clearNotifications: () =>

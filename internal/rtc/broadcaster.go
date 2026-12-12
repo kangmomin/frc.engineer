@@ -65,7 +65,7 @@ func (b *DataChannelBroadcaster) BroadcastPitwallState(state interface{}) {
 }
 
 // Broadcast sends the message to all connected peers via DataChannel.
-// For non-pitwallState messages only (raceControl, raceResult, etc.).
+// For transient messages only. Results have a bounded reliable queue.
 func (b *DataChannelBroadcaster) Broadcast(message []byte) {
 	b.peerManager.BroadcastAll(message)
 }
@@ -87,7 +87,8 @@ func (b *DataChannelBroadcaster) BroadcastRaceResult(summary *races.RaceSummary)
 		b.peerManager.logger.Warn("failed to marshal race result", "error", err)
 		return
 	}
-	b.peerManager.BroadcastAll(payload)
+	final := summary.Detail != nil && summary.Detail.FinalizeTrigger == "SEND"
+	b.peerManager.queueRaceResult(summary.SessionUID, final, payload)
 }
 
 type pitwallBroadcastVariants struct {

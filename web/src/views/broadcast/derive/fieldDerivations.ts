@@ -77,6 +77,7 @@ export function deriveFastestLap(drivers: DriverInfo[]): FastestLap | null {
 }
 
 export interface LapCounter {
+  clock?: { seconds?: number; elapsedPct?: number };
   leaderLap: number;
   displayLap: number;
   totalLaps: number;
@@ -91,16 +92,15 @@ function maxCurrentLap(drivers: DriverInfo[]): number {
 }
 
 /**
- * 랩 카운터/프로그레스. leaderLap/displayLap 모두 P1의 currentLapNum(없으면 필드
- * 최댓값)을 그대로 반영한다(표시용 별칭). toGo·progressPct는 각각 Math.max(...,0)·
- * clamp(...,0,100)로 오버슈트(예: 레이스 종료 프레임의 currentLapNum > totalLaps)를
- * 흡수하므로 leaderLap 자체를 별도로 클램프할 필요가 없다.
+ * Keep the raw leader lap for calculations. At the finish the game can
+ * advance to lap N+1. Timed sessions have no meaningful lap target.
  */
 export function deriveLapCounter(drivers: DriverInfo[], session: SessionInfo | null): LapCounter {
-  const totalLaps = session?.totalLaps ?? 0;
+  const timed = /^(?:[PQ][1-3]|SS[1-3]|Short (?:P|Q|SS)|OSQ|OSS)$/i.test(session?.sessionType ?? '');
+  const totalLaps = timed || session?.sessionType === 'Time Trial' ? 0 : session?.totalLaps ?? 0;
   const leaderDriver = drivers.find((d) => d.position === 1) ?? null;
   const leaderLap = leaderDriver ? leaderDriver.currentLapNum : maxCurrentLap(drivers);
-  const displayLap = leaderLap;
+  const displayLap = totalLaps > 0 ? Math.min(leaderLap, totalLaps) : leaderLap;
   const toGo = Math.max(totalLaps - displayLap, 0);
 
   const trackLength = session?.trackLength ?? 0;
@@ -109,10 +109,19 @@ export function deriveLapCounter(drivers: DriverInfo[], session: SessionInfo | n
 
   const progressPct =
     totalLaps > 0
-      ? clamp((((displayLap - 1) + leaderLapDistanceFrac) / totalLaps) * 100, 0, 100)
+      ? clamp((((leaderLap - 1) + leaderLapDistanceFrac) / totalLaps) * 100, 0, 100)
       : 0;
 
-  return { leaderLap, displayLap, totalLaps, toGo, progressPct };
+  const counter: LapCounter = { leaderLap, displayLap, totalLaps, toGo, progressPct };
+  if (timed) {
+    const seconds = session?.sessionTimeLeft;
+    const duration = session?.sessionDuration ?? 0;
+    counter.clock = {
+      seconds,
+      elapsedPct: seconds != null && duration > 0 ? clamp((1 - seconds / duration) * 100, 0, 100) : undefined,
+    };
+  }
+  return counter;
 }
 
 const RED_ISSUE_PATTERN = /(drive[- ]?through|stop[- ]?go|disqualif|time penalty|penalty)/i;

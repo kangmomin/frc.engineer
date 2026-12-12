@@ -128,7 +128,11 @@ type RacePrivateCapture struct {
 	// RunID distinguishes cumulative snapshots produced by one sender process
 	// from a genuinely restarted capture run. It is private restart metadata and
 	// is stripped alongside the ledger before every external serialization.
-	RunID                string                `json:"runId,omitempty"`
+	RunID string `json:"runId,omitempty"`
+	// Counts from completed sender runs. Provenance contains their sum plus
+	// this run's cumulative counters. These bases never leave local storage.
+	PriorEventsSeen      int                   `json:"priorEventsSeen,omitempty"`
+	PriorEventsDropped   int                   `json:"priorEventsDropped,omitempty"`
 	EligibleIncidentKeys []IncidentCaptureKey  `json:"eligibleIncidentKeys,omitempty"`
 	Provenance           RaceCaptureProvenance `json:"provenance"`
 }
@@ -184,9 +188,11 @@ type CarSetupDTO struct {
 // accessors at race end and hands to the save callback / BuildSummary. Player
 // per-lap dynamics are NOT here — they already ride in state.Drivers[player].
 type RaceDetailInput struct {
-	PlayerLaps  []LapTimingDTO            `json:"playerLaps,omitempty"`
-	PlayerSetup *CarSetupDTO              `json:"playerSetup,omitempty"`
-	RichEvents  []RaceControlNotification `json:"richEvents,omitempty"`
+	// Save-only facts, never added to the live 24-car DTO.
+	CompletedLapsByCar map[int]int               `json:"-"`
+	PlayerLaps         []LapTimingDTO            `json:"playerLaps,omitempty"`
+	PlayerSetup        *CarSetupDTO              `json:"playerSetup,omitempty"`
+	RichEvents         []RaceControlNotification `json:"richEvents,omitempty"`
 	// CaptureStartLap is the player's current lap when the sender first observed
 	// this session (1 = full capture; >1 = late attach, dynamics before this lap
 	// were never measured). 0 = unknown (no lap data seen).

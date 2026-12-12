@@ -1703,8 +1703,9 @@ export function useWebRTCDataChannel(options: UseWebRTCOptions | null): UseWebRT
             }
           }
           const actions = actionsRef.current;
+          // An in-flight archive request already decoded this envelope.
           routeMessage(
-            e.data as ArrayBuffer | string,
+            response ?? (e.data as ArrayBuffer | string),
             actions,
             {
               pendingPitwall: pendingPitwallRef,

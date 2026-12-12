@@ -622,3 +622,91 @@ func TestStaleTelemetryReleasesBrakeGate(t *testing.T) {
 		t.Fatalf("frozen braking input held the call: %s", keys(c))
 	}
 }
+
+func TestSessionBoundaryDiscardsDeferredRadio(t *testing.T) {
+	h := newHarness(t, nil)
+	stream, cancel := h.e.SubscribeStream()
+	defer cancel()
+	h.emit()
+	h.e.Test()
+	h.e.Step() // also leave unread calls in both subscriber buffers
+	h.me().CurrentLapNum = 10
+	h.inputs = Inputs{Valid: true, SpeedKPH: 250, Brake: 0.9}
+	h.emit()
+	if h.e.Status().Queued == 0 {
+		t.Fatal("expected a pending pit reminder")
+	}
+	h.advance(2 * time.Second)
+	h.inputs = Inputs{}
+	h.state.SessionUID = "78"
+	h.me().CurrentLapNum = 1
+	h.me().TireWear = [4]int{1, 1, 1, 1}
+	h.emit()
+	if _, ok := h.e.Repeat(); ok || len(h.e.Active()) != 0 {
+		t.Fatal("previous radio still active")
+	}
+	select {
+	case c := <-stream:
+		if !c.SessionReset {
+			t.Fatalf("missing reset, received %+v", c)
+		}
+	default:
+		t.Fatal("speech client not notified")
+	}
+	if c := h.drain(3); len(c) != 0 {
+		t.Fatalf("old session spoke: %s", keys(c))
+	}
+	h.me().CurrentLapNum = 10
+	h.emit()
+	if c := h.drain(3); !hasKey(c, "pit.open") {
+		t.Fatalf("fresh pit call lost: %s", keys(c))
+	}
+	h.e.ObserveSession(79)
+	h.e.ObserveEvent(1, &packets.PacketEventData{Header: packets.PacketHeader{SessionUID: 78}, EventStringCode: packets.EventRedFlag})
+	h.e.Step()
+	if len(h.e.Active()) != 0 || len(h.take()) != 0 {
+		t.Fatal("old event leaked before new player snapshot")
+	}
+}
+
+func TestSessionChangeCancelsDecisionAndQuestion(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	h := newHarness(t, func(s *Settings) {
+		s.Decision = decision.Config{Mode: decision.ModeEnforce, URL: srv.URL, TimeoutMs: 5000}
+	})
+	h.emit()
+	h.me().TotalWarnings = 1
+	h.emit()
+	answer := make(chan Answer, 1)
+	go func() { answer <- h.e.Ask(context.Background(), "fuel") }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request did not start")
+		}
+	}
+	h.e.ObserveSession(78)
+	h.e.Step()
+	select {
+	case a := <-answer:
+		if a.Call != nil {
+			t.Fatalf("stale answer queued: %+v", a)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("model request not cancelled")
+	}
+	if c := h.drain(4); len(c) != 0 || len(h.e.Decisions()) != 0 {
+		t.Fatalf("stale model response: %s", keys(c))
+	}
+}

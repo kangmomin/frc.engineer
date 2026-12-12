@@ -234,7 +234,7 @@ func worstIncidentClip(t0MS int64) dto.IncidentClip {
 // worst-case rich summary (broadcast strips Replay and Incidents) must fit the
 // Chrome SCTP receive buffer (256KB, DataChannel), and the upload form — summary
 // plus TrimIncidentsForUpload output — must fit the platform HTTP cap (512KiB).
-// JSON is a conservative upper bound for the msgpack wire form.
+// Measure the actual MessagePack envelope as well as the JSON representation.
 func TestRaceSummarySerializationSizeUnderBudget(t *testing.T) {
 	const (
 		sctpBudget = 256 * 1024
@@ -288,6 +288,29 @@ func TestRaceSummarySerializationSizeUnderBudget(t *testing.T) {
 		detail.TrackOutline.Points = append(detail.TrackOutline.Points, [2]float64{float64(i), -float64(i)})
 	}
 	summary.Detail = detail
+	summary.SessionKey = "18446744073709551615"
+	summary.SessionUID = ^uint64(0)
+	summary.Player.ResultStatus = 3
+	summary.Debrief = &RaceDebrief{
+		ClassifiedDrivers: 24, WinnerName: summary.Player.Name,
+		Timeline: detail.Events[len(detail.Events)-20:],
+	}
+	detail.FinalizeTrigger = "SEND"
+	// Include the RPC envelope, too. The reliable channel may already have
+	// 128 KiB queued before the result is ready.
+	for _, envelope := range []dto.WSResponse{
+		{Type: dto.MessageTypeRaceResult, Data: summary},
+		{Type: dto.MessageTypeRaceSummary, RequestID: strings.Repeat("r", 64), Data: summary},
+	} {
+		wire, err := dto.MsgpackMarshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(wire)+128*1024 > sctpBudget {
+			t.Fatalf("%s = %d bytes with another 128 KiB queued exceeds SCTP budget", envelope.Type, len(wire))
+		}
+		t.Logf("%s: %d bytes (MessagePack, 24 cars)", envelope.Type, len(wire))
+	}
 
 	// 브로드캐스트(SCTP) 형태: Incidents nil — 세 strip 지점과 동일 조건.
 	data, err := json.Marshal(summary)
@@ -553,4 +576,38 @@ func hasOnlyCompletenessReasons(got []dto.CompletenessReason, want ...dto.Comple
 		}
 	}
 	return true
+}
+
+func TestCompletedLapsAndResultGate(t *testing.T) {
+	s := &dto.PitwallState{PlayerIndex: 0, Session: &dto.SessionInfo{SessionType: "Race", TotalLaps: 20}, Drivers: []dto.DriverInfo{
+		{Index: 3, CurrentLapNum: 12, Position: 17, ResultStatus: 2},
+		{Index: 4, CurrentLapNum: 21, Position: 1, ResultStatus: 3, Name: "Leader"},
+		{Index: 5, CurrentLapNum: 6, Position: 8, ResultStatus: 7},
+	}}
+	d := &dto.RaceDetailInput{FinalizeTrigger: "SEND", PlayerLaps: []dto.LapTimingDTO{{LapNumber: 9, LapMs: 80000}, {LapNumber: 11, LapMs: 83000, Valid: false}, {LapNumber: 12}}}
+	build := func() *RaceSummary { return BuildSummary(7, s, NotificationCounts{}, nil, d, time.Now()) }
+	got := build()
+	if got.Player.CompletedLaps != 11 || got.Drivers[0].CompletedLaps != 11 || got.Drivers[1].CompletedLaps != 20 || got.Drivers[2].CompletedLaps != 5 {
+		t.Fatalf("completed laps %+v", got.Drivers)
+	}
+	if _, ok := got.FinishPosition(); ok || got.Debrief.WinnerName != "" {
+		t.Fatal("exit treated as finish")
+	}
+	d.CompletedLapsByCar = map[int]int{3: 10, 5: 0}
+	got = build()
+	if got.Player.CompletedLaps != 10 || got.Drivers[2].CompletedLaps != 0 {
+		t.Fatal("classification must win, including zero")
+	}
+	for _, status := range []int{3, 4, 5, 6, 7} {
+		s.Drivers[0].ResultStatus = status
+		if pos, ok := build().FinishPosition(); !ok || pos != 17 {
+			t.Fatalf("status %d missing", status)
+		}
+	}
+	for _, trigger := range []string{"CHQF", "RCWN", "shutdown", "session-switch"} {
+		d.FinalizeTrigger = trigger
+		if _, ok := build().FinishPosition(); ok {
+			t.Fatalf("early finish at %s", trigger)
+		}
+	}
 }

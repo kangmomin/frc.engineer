@@ -1,4 +1,4 @@
-import { Component, useState, useEffect, type ReactNode } from 'react';
+import { Component, memo, useState, useEffect, type ReactNode } from 'react';
 import { DriverPack } from './DriverPack';
 import { Button, Hint, Modal, Notice, Panel } from './ui';
 
@@ -28,7 +28,7 @@ declare global {
   interface Window {
     electronAPI?: {
       platform: string;
-      onUpdateStatus?: (cb: (data: UpdateStatus) => void) => void;
+      onUpdateStatus?: (cb: (data: UpdateStatus) => void) => (() => void) | void;
       getUpdateStatus?: () => Promise<UpdateStatus | null>;
       installUpdate?: () => void;
       getSetting?: <T = unknown>(key: string) => Promise<T | null>;
@@ -55,32 +55,35 @@ interface UpdateStatus {
 
 const RELEASES_URL = 'https://github.com/kangmomin/frc.engineer-deploy/releases';
 
-function UpdateBanner() {
+function useUpdateStatus() {
   const [update, setUpdate] = useState<UpdateStatus | null>(null);
-  const [dismissed, setDismissed] = useState(false);
-
   useEffect(() => {
-    window.electronAPI?.onUpdateStatus?.((data: UpdateStatus) => {
-      setUpdate(data);
-      setDismissed(false);
-    });
-    // 마운트 전에 도착한 상태를 놓치지 않도록 현재 값을 한 번 끌어온다
-    void window.electronAPI
-      ?.getUpdateStatus?.()
+    let current = true;
+    const unsubscribe = window.electronAPI?.onUpdateStatus?.(setUpdate);
+    // Keep a more recent event if it arrived before the initial read.
+    void window.electronAPI?.getUpdateStatus?.()
       .then((data) => {
-        if (data) setUpdate((prev) => prev ?? data);
+        if (current && data) setUpdate((prev) => prev ?? data);
       })
       .catch(() => {});
+    return () => {
+      current = false;
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
   }, []);
+  return update;
+}
 
+function UpdateBanner({ update }: { update: UpdateStatus | null }) {
+  const [dismissed, setDismissed] = useState<UpdateStatus | null>(null);
   if (!update) return null;
 
-  // 필수 업데이트 — 해제 수단 없는 전체화면 게이트 (zIndex 는 PairingGateModal 20000 보다 위)
+  // Only one blocking dialog is mounted. The mandatory update takes priority.
   if (update.status === 'mandatory') {
     const installing = update.phase === 'installing';
     const percent = installing ? 100 : update.percent || 0;
     return (
-      <Modal zIndex={30000}>
+      <Modal label="필수 업데이트">
         <Panel title="필수 업데이트" detail="Mandatory Update">
           <Hint>
             {installing
@@ -128,7 +131,7 @@ function UpdateBanner() {
   }
 
   // 강제 업데이트 실패 — 게이트는 해제되고(fail-open) 수동 설치 안내만 남는다
-  if (update.status === 'error' && !dismissed) {
+  if (update.status === 'error' && dismissed !== update) {
     return (
       <BottomBar>
         <Notice
@@ -139,7 +142,7 @@ function UpdateBanner() {
               <a href={update.releasesUrl || RELEASES_URL} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, fontWeight: 600 }}>
                 다운로드
               </a>
-              <Button size="sm" variant="ghost" onClick={() => setDismissed(true)}>
+              <Button size="sm" variant="ghost" onClick={() => setDismissed(update)}>
                 닫기
               </Button>
             </span>
@@ -179,14 +182,17 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
   }
 }
 
+const Driver = memo(DriverPack);
+
 export default function App() {
+  const update = useUpdateStatus();
   return (
     <>
       <ErrorBoundary>
-        <DriverPack />
+        <Driver updating={update?.status === 'mandatory'} />
       </ErrorBoundary>
       {/* 본체가 죽어도 강제 업데이트 게이트는 살아 있어야 한다 — 경계 밖에 둔다 */}
-      <UpdateBanner />
+      <UpdateBanner update={update} />
     </>
   );
 }

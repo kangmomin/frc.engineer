@@ -4,7 +4,7 @@
  * 앱 전역 reset/body 스타일은 의도적으로 제외 — 디자인 캔버스 오염 방지.
  * MinmoPitwallUI 번들에만 사용되며, SPA 런타임은 이 파일을 import하지 않는다.
  */
-@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700;800&family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap');
 
 :root {
   --bg-primary: #131314;

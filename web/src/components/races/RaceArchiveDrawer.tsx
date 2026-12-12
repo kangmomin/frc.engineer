@@ -1,5 +1,4 @@
 import {
-  useCallback,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -8,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { ModalDialog } from '../../ui/ModalDialog';
 import { useTelemetryStore } from '../../store/telemetryStore';
 import type {
   DataStorageMode,
@@ -17,6 +17,7 @@ import type {
   ReplayStreamMeta,
 } from '../../types/telemetry';
 import { formatLapTime, formatPosition } from '../../utils/formatters';
+import { archivePosition } from '../debrief/resultState';
 import { PostRaceDebrief } from '../debrief/PostRaceDebrief';
 import {
   buildReplayMarkers,
@@ -33,6 +34,7 @@ import {
   type RaceArchiveDataSource,
   type RaceArchiveFilters,
   type RaceArchiveOpenMode,
+  type ReplayBundle,
   type ReplayMarker,
 } from './replayArchive';
 import styles from './RaceArchiveDrawer.module.css';
@@ -52,6 +54,7 @@ const DEFAULT_FILTERS: RaceArchiveFilters = {
 
 const PLAYBACK_RATES = [0.5, 1, 2, 4];
 const REPLAY_CHROME_IDLE_MS = 2600;
+const REPLAY_PROGRESS_MS = 200;
 
 const httpRaceArchiveDataSource: RaceArchiveDataSource = {
   listRaces: loadRaceArchiveList,
@@ -64,6 +67,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
   const setPlaybackActive = useTelemetryStore((state) => state.setPlaybackActive);
   const source = dataSource ?? httpRaceArchiveDataSource;
 
+  const [listVersion, setListVersion] = useState(0);
   const [races, setRaces] = useState<RaceListItem[]>([]);
   const [filters, setFilters] = useState<RaceArchiveFilters>(DEFAULT_FILTERS);
   const [selectedRaceId, setSelectedRaceId] = useState('');
@@ -78,28 +82,15 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
   const [selectedSummary, setSelectedSummary] = useState<RaceSummary | null>(null);
   const [replayLoading, setReplayLoading] = useState(false);
   const [replayError, setReplayError] = useState('');
-  const [replayMeta, setReplayMeta] = useState<ReplayStreamMeta | null>(null);
-  const [replayFrames, setReplayFrames] = useState<ReplayFrame[]>([]);
-  const [replaySourceId, setReplaySourceId] = useState('');
+  const [replay, setReplay] = useState<(ReplayBundle & { id: string; count: number }) | null>(null);
+  const replayCount = replay?.count ?? 0;
+  const replayMeta = replay?.meta ?? null;
   const [replayMarkers, setReplayMarkers] = useState<ReplayMarker[]>([]);
   const [frameIndex, setFrameIndex] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
-  const [replayChromeVisible, setReplayChromeVisible] = useState(true);
-  const replayChromeHideTimerRef = useRef<ReturnType<typeof window.setTimeout> | null>(null);
 
   const deferredSearch = useDeferredValue(filters.search);
-
-  const clearReplayChromeHideTimer = useCallback(() => {
-    if (replayChromeHideTimerRef.current) {
-      window.clearTimeout(replayChromeHideTimerRef.current);
-      replayChromeHideTimerRef.current = null;
-    }
-  }, []);
-
-  const showReplayChrome = useCallback(() => {
-    setReplayChromeVisible(true);
-  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,7 +121,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
       cancelled = true;
       controller.abort();
     };
-  }, [source]);
+  }, [source, listVersion]);
 
   const filteredRaces = useMemo(
     () => filterRaceArchive(races, { ...filters, search: deferredSearch }),
@@ -141,6 +132,10 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
     () => races.find((race) => race.id === selectedRaceId) ?? null,
     [races, selectedRaceId],
   );
+
+  // Refreshing the list must not restart a download for the same selection.
+  const activeRaceId = selectedRace?.id;
+  const replayId = selectedRace?.hasReplay ? selectedRace.id : undefined;
 
   const trackOptions = useMemo(
     () => Array.from(new Set(races.map((race) => race.trackName).filter(Boolean))).sort(),
@@ -175,16 +170,12 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
       setActiveMode(null);
       setSelectedSummary(null);
       setSummaryError('');
-      setReplayMeta(null);
-      setReplayFrames([]);
-      setReplayMarkers([]);
-      setFrameIndex(0);
       setPlaybackActive(false);
     }
   }, [selectedRace, selectedRaceId, setPlaybackActive]);
 
   useEffect(() => {
-    if (!selectedRace || !activeMode || activeMode === 'replay') {
+    if (!activeRaceId || !activeMode || activeMode === 'replay') {
       setSummaryLoading(false);
       setSummaryError('');
       setSelectedSummary(null);
@@ -196,9 +187,9 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
     setSummaryError('');
     setSelectedSummary(null);
 
-    source.loadSummary(selectedRace.id, controller.signal)
+    source.loadSummary(activeRaceId, controller.signal)
       .then((summary) => {
-        setSelectedSummary(summary);
+        if (!controller.signal.aborted) setSelectedSummary(summary);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) {
@@ -215,175 +206,86 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
     return () => {
       controller.abort();
     };
-  }, [activeMode, selectedRace, source, selectionFetchNonce]);
+  }, [activeMode, activeRaceId, source, selectionFetchNonce]);
 
   useEffect(() => {
     setPlaying(false);
-
-    if (activeMode !== 'replay' || !selectedRace?.hasReplay) {
+    setReplay(null);
+    setReplayMarkers([]);
+    setFrameIndex(0);
+    setReplayError('');
+    setPlaybackActive(false);
+    if (activeMode !== 'replay' || !replayId) {
       setReplayLoading(false);
-      setReplayMeta(null);
-      setReplayFrames([]);
-      setReplayMarkers([]);
-      setFrameIndex(0);
-      setReplayError('');
-      setPlaybackActive(false);
       return;
     }
 
     const controller = new AbortController();
+    const id = replayId;
     setReplayLoading(true);
-    setReplayError('');
-
-    source.loadReplay(selectedRace.id, controller.signal)
-      .then(({ meta, frames }) => {
-        if (controller.signal.aborted) return;
-        const mergedFrames = meta?.trackMap
-          ? frames.map((frame) => mergeReplayTrackMap(frame, meta.trackMap))
-          : frames;
-
-        setReplayMeta(meta);
-        setReplayFrames(mergedFrames);
-        setReplaySourceId(selectedRace.id);
-        setReplayMarkers(buildReplayMarkers(mergedFrames));
-        setFrameIndex(0);
-
-        if (mergedFrames[0]) {
-          // playbackActive를 먼저 올려야 liveSnapshot이 (리플레이 프레임이 아닌)
-          // 실제 라이브 상태를 캡처하고, applyReplayFrame의 동기 구독자
-          // (raceMetaTracker)가 리플레이 프레임을 라이브로 오인해 ingest하지 않는다.
-          setPlaybackActive(true);
-          applyReplayFrame({
-            pitwall: mergedFrames[0].pitwall,
-            raceControl: mergedFrames[0].raceControl,
-          }, { sourceId: selectedRace.id, frames: mergedFrames, index: 0 });
-        } else {
-          setPlaybackActive(false);
-        }
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) {
-          return;
-        }
-        setReplayMeta(null);
-        setReplayFrames([]);
-        setReplayMarkers([]);
-        setPlaybackActive(false);
-        setReplayError(error instanceof Error ? error.message : 'Failed to load replay stream.');
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) {
-          setReplayLoading(false);
-        }
-      });
+    let nextProgressAt = 0;
+    // Publish the first frame immediately, then throttle the growing seek range.
+    // Copying the entire timeline on each chunk would make long races quadratic.
+    source.loadReplay(id, controller.signal, ({ meta, frames }) => {
+      if (controller.signal.aborted || !frames.length || performance.now() < nextProgressAt) return;
+      nextProgressAt = performance.now() + REPLAY_PROGRESS_MS;
+      setReplay({ id, meta, frames, count: frames.length });
+    }).then(({ meta, frames }) => {
+      if (controller.signal.aborted) return;
+      setReplay({ id, meta, frames, count: frames.length });
+      setReplayMarkers(buildReplayMarkers(frames));
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      setPlaying(false);
+      setReplay(null);
+      setPlaybackActive(false);
+      setReplayError(error instanceof Error ? error.message : 'Failed to load replay stream.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setReplayLoading(false);
+    });
 
     return () => {
       controller.abort();
+      setPlaybackActive(false);
     };
-  }, [activeMode, applyReplayFrame, selectedRace, selectionFetchNonce, setPlaybackActive, source]);
+  }, [activeMode, replayId, selectionFetchNonce, setPlaybackActive, source]);
 
+  const currentFrame = replay && frameIndex < replayCount ? replay.frames[frameIndex] : null;
+  const replayFrames = replay?.frames;
+  const replaySourceId = replay?.id;
   useEffect(() => {
-    if (replayFrames.length === 0 || activeMode !== 'replay' || selectedRace?.id !== replaySourceId) {
-      return;
-    }
-
-    const safeIndex = Math.min(frameIndex, replayFrames.length - 1);
-    if (safeIndex !== frameIndex) {
-      setFrameIndex(safeIndex);
-      return;
-    }
-
-    const frame = replayFrames[safeIndex];
-    setPlaybackActive(true); // applyReplayFrame보다 먼저 — 스냅샷/ingest 오염 방지 (위 주석 참조)
+    if (!currentFrame || !replayFrames || !replaySourceId || activeMode !== 'replay' || selectedRace?.id !== replaySourceId) return;
+    const frame = mergeReplayTrackMap(currentFrame, replayMeta?.trackMap);
+    // Capture live data before notifying any synchronous telemetry subscribers.
+    setPlaybackActive(true);
     applyReplayFrame({
       pitwall: frame.pitwall,
       raceControl: frame.raceControl,
-    }, { sourceId: replaySourceId, frames: replayFrames, index: safeIndex });
-  }, [activeMode, applyReplayFrame, frameIndex, replayFrames, replaySourceId, selectedRace?.id, setPlaybackActive]);
+    }, { sourceId: replaySourceId, frames: replayFrames, index: frameIndex });
+  }, [activeMode, applyReplayFrame, currentFrame, frameIndex, replayFrames, replayMeta?.trackMap, replaySourceId, selectedRace?.id, setPlaybackActive]);
 
+  const hasNextFrame = frameIndex + 1 < replayCount;
   useEffect(() => {
-    if (!playing || replayFrames.length === 0 || activeMode !== 'replay') {
-      return;
-    }
-    if (frameIndex >= replayFrames.length - 1) {
-      setPlaying(false);
+    if (!playing || browserOpen || activeMode !== 'replay') return;
+    if (!hasNextFrame) {
+      if (!replayLoading) setPlaying(false);
       return;
     }
 
     const baseInterval = replayMeta?.frameIntervalMs ?? 500;
     const timer = window.setTimeout(() => {
-      setFrameIndex((current) => Math.min(current + 1, replayFrames.length - 1));
+      setFrameIndex(frameIndex + 1);
     }, Math.max(baseInterval / playbackRate, 16));
 
     return () => window.clearTimeout(timer);
-  }, [activeMode, frameIndex, playbackRate, playing, replayFrames.length, replayMeta?.frameIntervalMs]);
+  }, [activeMode, browserOpen, frameIndex, hasNextFrame, playbackRate, playing, replayLoading, replayMeta?.frameIntervalMs]);
 
-  useEffect(() => () => setPlaybackActive(false), [setPlaybackActive]);
-
-  useEffect(() => () => clearReplayChromeHideTimer(), [clearReplayChromeHideTimer]);
-
-  const canAutoHideReplayChrome = activeMode === 'replay'
-    && !browserOpen
-    && !replayLoading
-    && !replayError
-    && replayFrames.length > 0;
-
-  useEffect(() => {
-    clearReplayChromeHideTimer();
-
-    if (!canAutoHideReplayChrome) {
-      setReplayChromeVisible(true);
-      return;
-    }
-
-    replayChromeHideTimerRef.current = window.setTimeout(() => {
-      setReplayChromeVisible(false);
-    }, REPLAY_CHROME_IDLE_MS);
-
-    return () => clearReplayChromeHideTimer();
-  }, [canAutoHideReplayChrome, clearReplayChromeHideTimer]);
-
-  useEffect(() => {
-    if (activeMode !== 'replay') {
-      setReplayChromeVisible(true);
-      return;
-    }
-
-    const revealReplayChrome = () => {
-      setReplayChromeVisible(true);
-      clearReplayChromeHideTimer();
-
-      if (!canAutoHideReplayChrome) {
-        return;
-      }
-
-      replayChromeHideTimerRef.current = window.setTimeout(() => {
-        setReplayChromeVisible(false);
-      }, REPLAY_CHROME_IDLE_MS);
-    };
-
-    revealReplayChrome();
-
-    window.addEventListener('mousemove', revealReplayChrome);
-    window.addEventListener('mousedown', revealReplayChrome);
-    window.addEventListener('touchstart', revealReplayChrome, { passive: true });
-    window.addEventListener('keydown', revealReplayChrome);
-
-    return () => {
-      window.removeEventListener('mousemove', revealReplayChrome);
-      window.removeEventListener('mousedown', revealReplayChrome);
-      window.removeEventListener('touchstart', revealReplayChrome);
-      window.removeEventListener('keydown', revealReplayChrome);
-    };
-  }, [activeMode, canAutoHideReplayChrome, clearReplayChromeHideTimer]);
-
-  const currentFrame = replayFrames[frameIndex] ?? null;
   const player = currentFrame ? getPlayerDriver(currentFrame) : null;
   const behindGap = currentFrame ? getBehindGap(currentFrame, player) : null;
-  const replayStart = replayFrames[0]?.timestamp ?? 0;
+  const replayStart = replayFrames?.[0]?.timestamp ?? 0;
   const currentClock = currentFrame ? formatReplayClock(replayStart, currentFrame.timestamp) : '00:00.000';
-  const totalClock = replayFrames.length > 0
-    ? formatReplayClock(replayStart, replayFrames[replayFrames.length - 1].timestamp)
+  const totalClock = replayFrames && replayCount > 0
+    ? formatReplayClock(replayStart, replayFrames[replayCount - 1].timestamp)
     : '00:00.000';
   const activeMarkerIds = new Set(
     replayMarkers
@@ -421,15 +323,29 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
       return;
     }
 
-    const candidates = direction < 0
-      ? replayMarkers.filter((marker) => marker.frameIndex < frameIndex).sort((a, b) => b.frameIndex - a.frameIndex)
-      : replayMarkers.filter((marker) => marker.frameIndex > frameIndex).sort((a, b) => a.frameIndex - b.frameIndex);
-
-    if (candidates[0]) {
-      setFrameIndex(candidates[0].frameIndex);
-      setPlaying(false);
+    // buildReplayMarkers returns ascending frame indexes.
+    let index = direction < 0 ? replayMarkers.length - 1 : 0;
+    while (index >= 0 && index < replayMarkers.length) {
+      const next = replayMarkers[index].frameIndex;
+      if (direction < 0 ? next < frameIndex : next > frameIndex) {
+        setFrameIndex(next);
+        setPlaying(false);
+        return;
+      }
+      index += direction;
     }
   }
+
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      setPlaybackActive(false);
+      onClose();
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [onClose, setPlaybackActive]);
 
   function closeArchive() {
     setPlaying(false);
@@ -447,10 +363,11 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
       <div className={styles.overlay}>
         {activeMode === 'replay' ? (
           <ReplayStage
+            key={selectedRaceId}
             selectedRace={selectedRace}
             replayLoading={replayLoading}
             replayError={replayError}
-            replayFrames={replayFrames}
+            replayCount={replayCount}
             replayMeta={replayMeta}
             replayMarkers={replayMarkers}
             frameIndex={frameIndex}
@@ -464,13 +381,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
             playbackRate={playbackRate}
             activeMarkerIds={activeMarkerIds}
             browserOpen={browserOpen}
-            replayChromeVisible={replayChromeVisible}
             onOpenArchive={() => setBrowserOpen(true)}
-            onShowChrome={showReplayChrome}
-            onHideChrome={() => {
-              clearReplayChromeHideTimer();
-              setReplayChromeVisible(false);
-            }}
             onClose={closeArchive}
             setFrameIndex={setFrameIndex}
             setPlaying={setPlaying}
@@ -481,6 +392,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
 
         {browserOpen ? (
           <ArchiveBrowser
+            onRefresh={() => setListVersion(current => current + 1)}
             filteredRaces={filteredRaces}
             listError={listError}
             listLoading={listLoading}
@@ -499,6 +411,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
 
         {activeMode !== 'replay' && summaryLoading ? (
           <ModalMessage
+            onClose={closeSummaryModal}
             title={activeMode === 'summary' ? 'Loading saved summary...' : 'Loading saved result...'}
             copy={selectedRace ? `${selectedRace.trackName} · ${selectedRace.sessionType}` : 'Loading archive details.'}
           />
@@ -506,6 +419,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
 
         {activeMode !== 'replay' && summaryError ? (
           <ModalMessage
+            onClose={closeSummaryModal}
             title="Archive details unavailable"
             copy={summaryError}
             tone="error"
@@ -538,6 +452,7 @@ export function RaceArchiveDrawer({ onClose, dataSource }: RaceArchiveDrawerProp
 }
 
 interface ArchiveBrowserProps {
+  onRefresh: () => void;
   filteredRaces: RaceListItem[];
   listError: string;
   listLoading: boolean;
@@ -554,6 +469,7 @@ interface ArchiveBrowserProps {
 }
 
 function ArchiveBrowser({
+  onRefresh,
   filteredRaces,
   listError,
   listLoading,
@@ -569,14 +485,14 @@ function ArchiveBrowser({
   onClose,
 }: ArchiveBrowserProps) {
   return (
-    <aside className={styles.browserPanel}>
+    <ModalDialog className={styles.browserPanel} labelledBy="race-archive-title" onDismiss={replayActive ? onResumeReplay : onClose}>
       <div className={styles.archive}>
         <section className={styles.hero}>
           <div>
             <span className={styles.eyebrow}>Race Archive</span>
-            <h2 className={styles.title}>Replay Browser</h2>
+            <h2 id="race-archive-title" className={styles.title}>Replay Browser</h2>
             <p className={styles.subtitle}>
-              Result-only saves open a result modal, summary saves open a debrief modal, and advanced saves open full replay mode.
+              Choose a result, a debrief or a full replay.
             </p>
           </div>
           <div className={styles.heroActions}>
@@ -585,7 +501,7 @@ function ArchiveBrowser({
                 Resume Replay
               </button>
             ) : null}
-            <button type="button" className={styles.actionButton} onClick={() => window.location.reload()}>
+            <button type="button" className={styles.actionButton} onClick={listLoading ? undefined : onRefresh} aria-disabled={listLoading}>
               Refresh
             </button>
             <button type="button" className={styles.closeButton} onClick={onClose}>
@@ -597,18 +513,20 @@ function ArchiveBrowser({
         <section className={styles.section}>
           <div className={styles.sectionHeader}>
             <h3>Archive Filters</h3>
-            <span>{listLoading ? 'Loading...' : `${filteredRaces.length} visible`}</span>
+            <span role="status">{listLoading ? 'Loading...' : `${filteredRaces.length} visible`}</span>
           </div>
           <div className={styles.filters}>
             <input
               className={styles.searchInput}
               type="search"
-              placeholder="Search track, player, date..."
+              aria-label="Search archive"
+              placeholder="Track, driver or date"
               value={filters.search}
               onChange={(event) => updateFilter('search', event.target.value)}
             />
             <select
               className={styles.select}
+              aria-label="Track"
               value={filters.track}
               onChange={(event) => updateFilter('track', event.target.value)}
             >
@@ -621,6 +539,7 @@ function ArchiveBrowser({
             </select>
             <select
               className={styles.select}
+              aria-label="Session type"
               value={filters.session}
               onChange={(event) => updateFilter('session', event.target.value)}
             >
@@ -633,6 +552,7 @@ function ArchiveBrowser({
             </select>
             <select
               className={styles.select}
+              aria-label="Storage mode"
               value={filters.storageMode}
               onChange={(event) => updateFilter('storageMode', event.target.value as RaceArchiveFilters['storageMode'])}
             >
@@ -659,8 +579,8 @@ function ArchiveBrowser({
             <h3>Saved Races</h3>
             <span>{listError ? 'Unavailable' : 'Tap to open'}</span>
           </div>
-          {listError ? <div className={styles.errorState}>{listError}</div> : null}
-          {!listError && filteredRaces.length === 0 ? (
+          {listError ? <div role="alert" className={styles.errorState}>{listError}</div> : null}
+          {!listLoading && !listError && filteredRaces.length === 0 ? (
             <div className={styles.emptyState}>No saved races matched the current filters.</div>
           ) : null}
           <div className={styles.raceList}>
@@ -690,7 +610,7 @@ function ArchiveBrowser({
                   </div>
                   <div className={styles.listMeta}>
                     <span>{race.playerName}</span>
-                    <span>{formatPosition(race.finalPosition)}</span>
+                    <span>{archivePosition(race)}</span>
                     <span>{formatStorageMode(race.dataStorageMode ?? 'resultOnly')}</span>
                     <span>{formatRaceFileSize(race.fileSizeBytes)}</span>
                   </div>
@@ -700,7 +620,7 @@ function ArchiveBrowser({
           </div>
         </section>
       </div>
-    </aside>
+    </ModalDialog>
   );
 }
 
@@ -708,7 +628,7 @@ interface ReplayStageProps {
   selectedRace: RaceListItem | null;
   replayLoading: boolean;
   replayError: string;
-  replayFrames: ReplayFrame[];
+  replayCount: number;
   replayMeta: ReplayStreamMeta | null;
   replayMarkers: ReplayMarker[];
   frameIndex: number;
@@ -722,10 +642,7 @@ interface ReplayStageProps {
   playbackRate: number;
   activeMarkerIds: Set<string>;
   browserOpen: boolean;
-  replayChromeVisible: boolean;
   onOpenArchive: () => void;
-  onShowChrome: () => void;
-  onHideChrome: () => void;
   onClose: () => void;
   setFrameIndex: (value: number | ((current: number) => number)) => void;
   setPlaying: (value: boolean | ((current: boolean) => boolean)) => void;
@@ -737,7 +654,7 @@ function ReplayStage({
   selectedRace,
   replayLoading,
   replayError,
-  replayFrames,
+  replayCount,
   replayMeta,
   replayMarkers,
   frameIndex,
@@ -751,69 +668,89 @@ function ReplayStage({
   playbackRate,
   activeMarkerIds,
   browserOpen,
-  replayChromeVisible,
   onOpenArchive,
-  onShowChrome,
-  onHideChrome,
   onClose,
   setFrameIndex,
   setPlaying,
   setPlaybackRate,
   jumpToMarker,
 }: ReplayStageProps) {
+  const panel = useRef<HTMLElement>(null);
+  const revealButton = useRef<HTMLButtonElement>(null);
+  const hideButton = useRef<HTMLButtonElement>(null);
+  const [hidden, setHidden] = useState(false);
+  const [idle, setIdle] = useState(false);
+  const autoHide = playing && !browserOpen && !replayLoading && !replayError && replayCount > 0;
+  const visible = !(hidden || (autoHide && idle));
+  useEffect(() => {
+    hideButton.current?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!autoHide || hidden) return;
+    let timer: number;
+    const reveal = () => {
+      setIdle(false);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!panel.current?.querySelector(':focus-visible, details[open]')) setIdle(true);
+      }, REPLAY_CHROME_IDLE_MS);
+    };
+    reveal();
+    window.addEventListener('pointermove', reveal);
+    window.addEventListener('pointerdown', reveal);
+    window.addEventListener('keydown', reveal);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('pointermove', reveal);
+      window.removeEventListener('pointerdown', reveal);
+      window.removeEventListener('keydown', reveal);
+    };
+  }, [autoHide, hidden]);
+
+  function changeVisibility(show: boolean) {
+    setHidden(!show);
+    setIdle(false);
+    requestAnimationFrame(() => (show ? hideButton : revealButton).current?.focus({ preventScroll: true }));
+  }
   return (
     <>
-      {!replayChromeVisible ? (
-        <button
-          type="button"
-          className={styles.replayPeekButton}
-          onClick={onShowChrome}
-        >
-          Show Replay HUD
-        </button>
-      ) : null}
-
-      <section className={`${styles.replayHero} ${!replayChromeVisible ? styles.replayChromeHidden : ''}`}>
-        <div>
-          <span className={styles.eyebrow}>Full Replay</span>
-          <h2 className={styles.title}>{selectedRace ? `${selectedRace.trackName} · ${selectedRace.sessionType}` : 'Replay'}</h2>
-          <div className={styles.summaryMeta}>
-            <span>{selectedRace?.playerName ?? 'Driver'}</span>
-            <span>{selectedRace ? formatPosition(selectedRace.finalPosition) : '--'}</span>
-            <span>{selectedRace?.savedAtLocal ?? '--'}</span>
-            {browserOpen ? <span>Archive open</span> : null}
+      <button ref={revealButton} type="button" className={styles.replayPeekButton}
+        hidden={visible} onClick={() => changeVisibility(true)}>
+        Show Replay HUD
+      </button>
+      <section className={styles.replayHud} aria-label="Replay controls" ref={panel} hidden={!visible}>
+        <div className={styles.replayHero}>
+          <div className={styles.replayTitle}>
+            <span className={styles.eyebrow}>Replay</span>
+            <h2>{selectedRace ? `${selectedRace.trackName} · ${selectedRace.sessionType}` : 'Archive'}</h2>
+            <span className={styles.summaryMeta}>
+              {selectedRace?.playerName ?? 'Driver'} · {selectedRace ? archivePosition(selectedRace) : '--'} · {selectedRace?.savedAtLocal}
+            </span>
+          </div>
+          <div className={styles.heroActions}>
+            <button type="button" ref={hideButton} className={styles.actionButton} onClick={() => changeVisibility(false)}>Hide HUD</button>
+            <button type="button" className={styles.actionButton} onClick={onOpenArchive}>Archive</button>
+            <button type="button" className={styles.closeButton} onClick={onClose}>Return Live</button>
           </div>
         </div>
-        <div className={styles.heroActions}>
-          {!browserOpen ? (
-            <button type="button" className={styles.actionButton} onClick={onHideChrome}>
-              Hide HUD
-            </button>
-          ) : null}
-          <button type="button" className={styles.actionButton} onClick={onOpenArchive}>
-            Archive
-          </button>
-          <button type="button" className={styles.closeButton} onClick={onClose}>
-            Return Live
-          </button>
-        </div>
-      </section>
-
-      <section className={`${styles.replayHud} ${!replayChromeVisible ? styles.replayChromeHidden : ''}`}>
         {!selectedRace ? (
           <div className={styles.emptyState}>Select an advanced archive to enter full replay mode.</div>
-        ) : replayLoading ? (
-          <div className={styles.emptyState}>Streaming replay timeline...</div>
+        ) : replayLoading && !replayCount ? (
+          <div role="status" className={styles.emptyState}>Streaming replay timeline...</div>
         ) : replayError ? (
-          <div className={styles.errorState}>{replayError}</div>
-        ) : replayFrames.length === 0 ? (
+          <div className={styles.errorState} role="alert">
+            {replayError}
+            <button type="button" className={styles.actionButton} onClick={onOpenArchive}>Choose replay</button>
+          </div>
+        ) : replayCount === 0 ? (
           <div className={styles.emptyState}>Replay stream contained no frames.</div>
         ) : (
           <>
             <div className={styles.timelineHeader}>
               <span>{currentClock} / {totalClock}</span>
               <span>
-                Frame {frameIndex + 1} / {replayFrames.length}
+                Frame {frameIndex + 1} / {replayCount}{replayLoading ? ' · Streaming' : ''}
                 {replayMeta?.session?.trackName ? ` · ${replayMeta.session.trackName}` : ''}
               </span>
             </div>
@@ -824,8 +761,9 @@ function ReplayStage({
                   <button
                     key={marker.id}
                     type="button"
+                    tabIndex={-1}
                     className={`${styles.markerDot} ${getMarkerClass(marker.type)}`}
-                    style={{ left: `${(marker.frameIndex / Math.max(replayFrames.length - 1, 1)) * 100}%` }}
+                    style={{ left: `${(marker.frameIndex / Math.max(replayCount - 1, 1)) * 100}%` }}
                     onClick={() => {
                       setFrameIndex(marker.frameIndex);
                       setPlaying(false);
@@ -837,8 +775,10 @@ function ReplayStage({
               <input
                 className={styles.timelineInput}
                 type="range"
+                aria-label="Replay frame"
+                aria-valuetext={`Frame ${frameIndex + 1} of ${replayCount}, ${currentClock}`}
                 min={0}
-                max={Math.max(replayFrames.length - 1, 0)}
+                max={Math.max(replayCount - 1, 0)}
                 value={frameIndex}
                 onChange={(event) => {
                   setFrameIndex(Number(event.target.value));
@@ -847,15 +787,15 @@ function ReplayStage({
               />
             </div>
 
-            <div className={styles.controls}>
-              <button type="button" className={styles.markerButton} onClick={() => jumpToMarker(-1)}>
-                Prev Marker
+            <div className={styles.controls} role="group" aria-label="Playback">
+              <button type="button" className={styles.markerButton} aria-label="Prev Marker" disabled={!replayMarkers.length || replayMarkers[0].frameIndex >= frameIndex} onClick={() => jumpToMarker(-1)}>
+                Prev<span className={styles.markerText}> Marker</span>
               </button>
               <button
                 type="button"
                 className={styles.markerButton}
                 onClick={() => {
-                  if (frameIndex >= replayFrames.length - 1) {
+                  if (!playing && !replayLoading && frameIndex >= replayCount - 1) {
                     setFrameIndex(0);
                   }
                   setPlaying((current) => !current);
@@ -863,13 +803,18 @@ function ReplayStage({
               >
                 {playing ? 'Pause' : 'Play'}
               </button>
-              <button type="button" className={styles.markerButton} onClick={() => jumpToMarker(1)}>
-                Next Marker
+              <button type="button" className={styles.markerButton} aria-label="Next Marker" disabled={!replayMarkers.length || replayMarkers[replayMarkers.length - 1].frameIndex <= frameIndex} onClick={() => jumpToMarker(1)}>
+                Next<span className={styles.markerText}> Marker</span>
               </button>
+              <select className={styles.speedSelect} aria-label="Playback speed" value={playbackRate}
+                onChange={event => setPlaybackRate(Number(event.target.value))}>
+                {PLAYBACK_RATES.map(rate => <option key={rate} value={rate}>{rate}x</option>)}
+              </select>
               {PLAYBACK_RATES.map((rate) => (
                 <button
                   key={rate}
                   type="button"
+                  aria-pressed={playbackRate === rate}
                   className={`${styles.speedButton} ${playbackRate === rate ? styles.speedButtonActive : ''}`}
                   onClick={() => setPlaybackRate(rate)}
                 >
@@ -878,71 +823,74 @@ function ReplayStage({
               ))}
             </div>
 
-            <div className={styles.frameStats}>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Position</span>
-                <strong className={styles.statValue}>{formatPosition(player?.position ?? 0)}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Lap</span>
-                <strong className={styles.statValue}>{player?.currentLapNum ?? '--'}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Speed</span>
-                <strong className={styles.statValue}>{player ? `${Math.round(player.speed ?? 0)} km/h` : '--'}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Safety Car</span>
-                <strong className={styles.statValue}>{formatSafetyCar(currentFrame?.pitwall.session?.safetyCar)}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Gap Ahead</span>
-                <strong className={styles.statValue}>{formatGap(player?.deltaToCarInFront)}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Gap Behind</span>
-                <strong className={styles.statValue}>{formatGap(behindGap)}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Best Lap</span>
-                <strong className={styles.statValue}>{player ? formatLapTime(player.bestLapTime) : '--:--.---'}</strong>
-              </article>
-              <article className={styles.statCard}>
-                <span className={styles.label}>Weather</span>
-                <strong className={styles.statValue}>{currentFrame?.pitwall.session?.weather ?? '--'}</strong>
-              </article>
-            </div>
+            <details className={styles.details}>
+              <summary>Frame details &amp; markers ({replayMarkers.length})</summary>
+              <div className={styles.frameStats}>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Position</span>
+                  <strong className={styles.statValue}>{formatPosition(player?.position ?? 0)}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Lap</span>
+                  <strong className={styles.statValue}>{player?.currentLapNum ?? '--'}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Speed</span>
+                  <strong className={styles.statValue}>{player ? `${Math.round(player.speed ?? 0)} km/h` : '--'}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Safety Car</span>
+                  <strong className={styles.statValue}>{formatSafetyCar(currentFrame?.pitwall.session?.safetyCar)}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Gap Ahead</span>
+                  <strong className={styles.statValue}>{formatGap(player?.deltaToCarInFront)}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Gap Behind</span>
+                  <strong className={styles.statValue}>{formatGap(behindGap)}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Best Lap</span>
+                  <strong className={styles.statValue}>{player ? formatLapTime(player.bestLapTime) : '--:--.---'}</strong>
+                </article>
+                <article className={styles.statCard}>
+                  <span className={styles.label}>Weather</span>
+                  <strong className={styles.statValue}>{currentFrame?.pitwall.session?.weather ?? '--'}</strong>
+                </article>
+              </div>
 
-            <div className={styles.sectionHeader}>
-              <h3>Markers</h3>
-              <span>{replayMarkers.length} captured</span>
-            </div>
-            <div className={styles.markers}>
-              {replayMarkers.length === 0 ? (
-                <div className={styles.emptyState}>No SC, penalty, or battle markers were detected.</div>
-              ) : (
-                replayMarkers.map((marker) => (
-                  <button
-                    key={marker.id}
-                    type="button"
-                    className={styles.markerButton}
-                    onClick={() => {
-                      setFrameIndex(marker.frameIndex);
-                      setPlaying(false);
-                    }}
-                  >
-                    <span className={styles.markerCopy}>
-                      <strong>{marker.label}</strong>
-                      <span className={styles.summaryMeta}>{marker.detail ?? 'Marker jump'}</span>
-                    </span>
-                    <span className={styles.markerMeta}>
-                      {formatReplayClock(replayStart, marker.timestamp)}
-                      {activeMarkerIds.has(marker.id) ? ' · Now' : ''}
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
+              <div className={styles.sectionHeader}>
+                <h3>Markers</h3>
+                <span>{replayMarkers.length} captured</span>
+              </div>
+              <div className={styles.markers}>
+                {replayMarkers.length === 0 ? (
+                  <div className={styles.emptyState}>No SC, penalty, or battle markers were detected.</div>
+                ) : (
+                  replayMarkers.map((marker) => (
+                    <button
+                      key={marker.id}
+                      type="button"
+                      className={styles.markerButton}
+                      onClick={() => {
+                        setFrameIndex(marker.frameIndex);
+                        setPlaying(false);
+                      }}
+                    >
+                      <span className={styles.markerCopy}>
+                        <strong>{marker.label}</strong>
+                        <span className={styles.summaryMeta}>{marker.detail ?? 'Marker jump'}</span>
+                      </span>
+                      <span className={styles.markerMeta}>
+                        {formatReplayClock(replayStart, marker.timestamp)}
+                        {activeMarkerIds.has(marker.id) ? ' · Now' : ''}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </details>
           </>
         )}
       </section>
@@ -951,22 +899,25 @@ function ReplayStage({
 }
 
 interface ModalMessageProps {
+  onClose: () => void;
   title: string;
   copy: string;
   tone?: 'default' | 'error';
   actions?: ReactNode;
 }
 
-function ModalMessage({ title, copy, tone = 'default', actions }: ModalMessageProps) {
+function ModalMessage({ onClose, title, copy, tone = 'default', actions }: ModalMessageProps) {
   return (
-    <div className={styles.modalShell}>
+    <ModalDialog className={styles.modalShell} label={title} onDismiss={onClose}>
       <section className={`${styles.modalCard} ${tone === 'error' ? styles.modalCardError : ''}`}>
         <span className={styles.eyebrow}>Archive Detail</span>
         <h3 className={styles.modalTitle}>{title}</h3>
         <p className={styles.subtitle}>{copy}</p>
-        {actions ? <div className={styles.modalActions}>{actions}</div> : null}
+        <div className={styles.modalActions}>
+          {actions ?? <button type="button" className={styles.closeButton} onClick={onClose}>Cancel</button>}
+        </div>
       </section>
-    </div>
+    </ModalDialog>
   );
 }
 

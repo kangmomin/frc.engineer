@@ -41,6 +41,8 @@ function state(drivers: DriverInfo[], sessionType = 'Q1', uid = '100'): PitwallS
   };
 }
 
+export const viewports = [[1280, 740], [390, 844]];
+
 export async function run() {
   function DerivedProbe() {
     const history = useDisplayedLapHistory((s) => s.history);
@@ -115,7 +117,11 @@ export async function run() {
       check(cells()![2].getBoundingClientRect().left - cells()![1].getBoundingClientRect().left < 200, 'Best lap drifted away from the driver on a wide screen.');
       aligned();
     }
-    check(table.scrollWidth > table.clientWidth, 'Narrow classification cannot scroll to all columns.');
+    // A 1280px container on the stacked mobile layout can fit every column.
+    // Constrain the component as well as the viewport to exercise overflow.
+    container.style.width = '760px';
+    await pause();
+    check(table.clientWidth <= 760 && table.scrollWidth > table.clientWidth, 'Narrow classification cannot scroll to all columns.');
     const group = table.querySelector<HTMLElement>('[role="rowgroup"]')!;
     check(group.scrollHeight > group.clientHeight, '24-car layout did not exercise vertical scrolling.');
     table.scrollLeft = table.scrollWidth; await pause(); aligned();

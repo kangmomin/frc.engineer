@@ -48,7 +48,8 @@ const rows: RaceAnalysisListItem[] = ['Italy (Monza)', 'Mexico', 'Great Britain'
   ...detail, id: `race-${String.fromCharCode(97 + index)}`, track: { id: 10 + index, name }, incidentCount: index === 0 ? 1 : 0,
   completeness: { analysis: complete, incidents: complete },
 }));
-const setup = Object.fromEntries(SETUP_FIELDS.map(({ key }) => [key, key === 'frontCamber' ? -2.734567 : 5])) as unknown as PlatformMySetupParams;
+const setup = Object.fromEntries(SETUP_FIELDS.filter(({ key }) => key !== 'engineBraking')
+  .map(({ key }) => [key, key === 'frontCamber' ? -2.734567 : 5])) as unknown as PlatformMySetupParams;
 const t = buildTheme('#e0a83d', 'light');
 const account = { id: 'owner', steamId64: '0', persona: 'Minmo', avatarUrl: '', kind: 'user', verified: true, banned: false, createdAt: '', permissions: ['pithub.race'] };
 const wait = (ms = 20) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -399,6 +400,7 @@ async function anonymousRoute(boundaryTrackId?: number) {
     await until(() => [...host.querySelectorAll('[role=tab]')].some((item) => item.textContent === '셋업'), 'Visible setup tab did not render');
     tab(host, '셋업').click(); await wait();
     check(host.querySelector('[role=tabpanel]:not([hidden])')!.textContent!.includes('-2.735'), 'Shared setup precision failed');
+    check(host.querySelector('[role=tabpanel]:not([hidden])')!.textContent!.includes('—'), 'Partial setup crashed or displayed a bare unit');
   } finally {
     root.unmount(); host.remove(); window.fetch = originalFetch;
     PlatformMarket.prototype.getSharedRaceAnalysis = getDetail; PlatformMarket.prototype.getSharedRaceAnalysisIncident = getIncident;

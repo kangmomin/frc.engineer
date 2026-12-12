@@ -4,21 +4,14 @@ import { HUB_FORMATS, HUB_TRACKS, isF126OnlyTrack, trackContextFor, trackName } 
 import type { TrackContext } from '../data/tracks';
 import { STRATEGY_TYRES, StrategyError, strategyClient, strategyErrorMessage } from '../data/strategy';
 import type { StrategyContext, StrategyContexts, StrategyFilter, StrategyRequest, StrategyResult, StrategyTyre } from '../data/strategy';
+import { modeLabel, pitExperiences, rulesLabel, strategyContextLabel, weather } from '../data/strategyLabels';
 import styles from './Strategy.module.css';
 
-const weather = ['맑음', '옅은 구름', '흐림', '약한 비', '강한 비', '폭우'];
 const tyreLabels: Record<StrategyTyre, string> = { Soft: '소프트', Medium: '미디엄', Hard: '하드', Inter: '인터', Wet: '웨트' };
 const tyreColors: Record<StrategyTyre, string> = { Soft: '#ba3042', Medium: '#8c6800', Hard: '#596775', Inter: '#28783d', Wet: '#276db0' };
 const seconds = (ms: number) => (ms / 1000).toFixed(2);
 const mj = (j: number) => (j / 1_000_000).toFixed(2);
-// EA's game-mode/ruleset appendix and the packed session settings:
-// https://forums.ea.com/blog/f1-games-game-info-hub-en/ea-sports%E2%84%A2-f1%C2%AE25-2026-season-pack-udp-specification/12187347
-const gameModes: Record<number, string> = { 4: '그랑프리', 5: '타임 트라이얼', 6: '분할 화면', 7: '온라인 커스텀', 15: '온라인 주간 이벤트', 17: '브레이킹 포인트', 27: '마이팀 커리어', 28: '드라이버 커리어', 29: '온라인 커리어', 30: '챌린지 커리어', 75: 'APXGP 스토리', 127: '벤치마크' };
-const ruleSets: Record<number, string> = { 0: '연습·예선', 1: '레이스', 2: '타임 트라이얼', 12: '엘리미네이션' };
 const sessionLengths: Record<number, string> = { 0: '없음', 2: '매우 짧음', 3: '짧음', 4: '중간', 5: '중간~김', 6: '김', 7: '전체' };
-const pitExperiences = ['자동', '중계', '몰입형'];
-const modeLabel = (id: number) => gameModes[id] ?? `모드 ${id}`;
-const rulesLabel = (id: number) => ruleSets[id] ?? `규칙 ${id}`;
 const reasons: Record<string, string> = {
   'fuel-age-not-identifiable': '연료 감소와 타이어 사용에 따른 변화를 분리할 수 없어 순위를 보류합니다.',
   'unstable-pace-model': '랩 페이스의 편차가 크거나 계산이 불안정해 순위를 보류합니다.',
@@ -130,11 +123,6 @@ export function StrategyEmptyState({ corpus, format, onRefresh }: { corpus: Stra
   </div>;
 }
 
-export function strategyContextLabel(c: StrategyContext): string {
-  const r = c.conditions.rules;
-  return `${trackName(c.trackId)} · ${c.conditions.totalLaps}랩 · ${r.equalPerformance ? '이퀄' : `논이퀄 ${getTeamName(c.conditions.teamId ?? -1)}`} · ${weather[c.weather]} · ${c.trackTempBucket}–${c.trackTempBucket + 4}°C · v${c.conditions.gameMajor}.${c.conditions.gameMinor} · ${modeLabel(r.gameMode)} / ${rulesLabel(r.ruleSet)} · 저연료 ${r.lowFuelMode ? '어려움' : '쉬움'} · 피트 ${pitExperiences[r.pitStopExperience]}`;
-}
-
 export function StrategyContextDetails({ context: c }: { context: StrategyContext }) {
   const r = c.conditions.rules;
   return <dl className={styles.conditions}>
@@ -178,7 +166,7 @@ function Workbench({ track, onDenied }: { track: StrategyFilter; onDenied: () =>
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setCorpus(null); setError('');
-    void strategyClient.contexts(track, controller.signal).then(data => {
+    void strategyClient.contexts({ trackId: track.trackId, format: track.format }, controller.signal).then(data => {
       if (!controller.signal.aborted) {
         setCorpus(data);
         setContextId(previous => data.contexts.some(c => c.id === previous) ? previous : data.contexts[0]?.id ?? '');

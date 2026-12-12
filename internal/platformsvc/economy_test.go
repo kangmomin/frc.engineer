@@ -255,6 +255,53 @@ func TestConcurrentSameListingIdempotent(t *testing.T) {
 	assertPerTxnBalanced(t, store)
 }
 
+func TestPurchaseLibraryIsPrivateAndSurvivesDelist(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	buyer, _ := buyerAccount(t, store, steamA)
+	other, _ := buyerAccount(t, store, steamC)
+	seller, id := sellerListing(t, store, steamB, "library", 200)
+	checkAbsent := func(account string) {
+		t.Helper()
+		if cards, err := store.ListMyPurchases(ctx, account); err != nil || len(cards) != 0 {
+			t.Fatalf("unexpected purchase cards: %v %v", cards, err)
+		}
+		if _, err := store.PurchasedSnapshot(ctx, account, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("unexpected snapshot access: %v", err)
+		}
+	}
+	checkAbsent(buyer)
+	paid, err := store.Purchase(ctx, buyer, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAbsent(other)
+	checkAbsent(seller)
+	for _, status := range []string{"active", "delisted"} {
+		if status == "delisted" {
+			if err := store.Delist(ctx, seller, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cards, err := store.ListMyPurchases(ctx, buyer)
+		if err != nil || len(cards) != 1 || cards[0].ID != id || cards[0].Status != status || cards[0].PriceCredits != paid.Price {
+			t.Fatalf("purchase history (%s): %v, %v", status, cards, err)
+		}
+		assertNoProductLeak(t, cards)
+		payload, err := store.PurchasedSnapshot(ctx, buyer, id)
+		if err != nil || string(payload) != string(paid.Payload) {
+			t.Fatalf("purchase changed (%s): %s, %v", status, payload, err)
+		}
+	}
+	if b := walletBalance(t, store, buyer); b != signupGrant-200 {
+		t.Fatalf("read changed balance: %d", b)
+	}
+	if _, err := store.pool.Exec(ctx, "UPDATE platform.purchases SET state = 'refunded' WHERE id = $1", paid.PurchaseID); err != nil {
+		t.Fatal(err)
+	}
+	checkAbsent(buyer)
+}
+
 // TestPurchaseSurvivesDelist (F3): a settled buyer must not lose access to a
 // product they paid for when the seller later delists it.
 func TestPurchaseSurvivesDelist(t *testing.T) {

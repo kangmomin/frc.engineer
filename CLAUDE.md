@@ -52,7 +52,7 @@
    npm run build
    npm run dist:win
    ```
-   > 산출물: `apps/setup-manager/release/` 에 NSIS installer + portable exe 생성
+   > 산출물: `apps/setup-manager/release/` 에 NSIS 설치 파일, `latest.yml`, `.blockmap` 생성
 6. **deploy 레포 동기화**: `build/deploy-inspect-1` 에서 `git pull origin main`
 7. **Electron 산출물을 deploy 레포에 복사**:
    ```bash

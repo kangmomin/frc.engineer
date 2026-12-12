@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -36,6 +37,11 @@ type Config struct {
 	DecisionLogPath string
 }
 
+type subscriber struct {
+	calls       chan Call
+	notifyReset bool
+}
+
 type inboxEvent struct {
 	player uint8
 	event  *packets.PacketEventData
@@ -46,20 +52,24 @@ type Engine struct {
 	cfg    Config
 	logger *slog.Logger
 
-	inboxMu     sync.Mutex
-	inboxSnap   *snapshot
-	inboxEvents []inboxEvent
-	wake        chan struct{}
+	inboxMu      sync.Mutex
+	inboxSession string
+	inboxSnap    *snapshot
+	inboxEvents  []inboxEvent
+	wake         chan struct{}
 
-	mu          sync.Mutex
-	settings    Settings
-	rules       *ruleState
-	q           *queue
-	last        *snapshot
-	lastButtons uint32
-	subs        map[int]chan Call
-	nextSub     int
-	suppressed  uint64
+	mu            sync.Mutex
+	settings      Settings
+	rules         *ruleState
+	q             *queue
+	last          *snapshot
+	lastButtons   uint32
+	subs          map[int]subscriber
+	sessionID     string
+	sessionCtx    context.Context
+	cancelSession context.CancelFunc
+	nextSub       int
+	suppressed    uint64
 
 	decider        *decision.Client
 	deciderErr     string
@@ -93,8 +103,9 @@ func New(cfg Config, s Settings) *Engine {
 		wake:   make(chan struct{}, 1),
 		rules:  newRuleState(),
 		q:      newQueue(),
-		subs:   map[int]chan Call{},
+		subs:   map[int]subscriber{},
 	}
+	e.sessionCtx, e.cancelSession = context.WithCancel(context.Background())
 	if err := e.SetSettings(s); err != nil {
 		e.logger.Warn("engineer decision model disabled", "error", err)
 		s.Decision.Mode = decision.ModeOff
@@ -168,6 +179,28 @@ func buildDecider(cfg decision.Config, relay decision.Relay, reason string) (*de
 	return c, "", err
 }
 
+// ObserveSession invalidates radio work as soon as the processor sees a
+// session boundary, even if a usable player snapshot is still seconds away.
+func (e *Engine) ObserveSession(uid uint64) {
+	if uid == 0 {
+		return
+	}
+	e.inboxMu.Lock()
+	e.observeSessionLocked(strconv.FormatUint(uid, 10))
+	e.inboxMu.Unlock()
+	e.signal()
+}
+
+func (e *Engine) observeSessionLocked(uid string) {
+	if uid == "" || uid == e.inboxSession {
+		return
+	}
+	if e.inboxSession != "" {
+		e.inboxSnap, e.inboxEvents = nil, nil
+	}
+	e.inboxSession = uid
+}
+
 // ObserveState is a telemetry.PitwallStateObserver. It copies what the rules
 // need and returns immediately; it never blocks the processor goroutine.
 func (e *Engine) ObserveState(_ uint64, at time.Time, st *dto.PitwallState) {
@@ -176,6 +209,7 @@ func (e *Engine) ObserveState(_ uint64, at time.Time, st *dto.PitwallState) {
 		return
 	}
 	e.inboxMu.Lock()
+	e.observeSessionLocked(snap.SessionUID)
 	e.inboxSnap = snap
 	e.inboxMu.Unlock()
 	e.signal()
@@ -193,6 +227,10 @@ func (e *Engine) ObserveEvent(player uint8, ev *packets.PacketEventData) {
 		return
 	}
 	e.inboxMu.Lock()
+	if uid := ev.Header.SessionUID; uid != 0 && e.inboxSession != "" && strconv.FormatUint(uid, 10) != e.inboxSession {
+		e.inboxMu.Unlock()
+		return
+	}
 	if len(e.inboxEvents) < maxInboxEvents {
 		e.inboxEvents = append(e.inboxEvents, inboxEvent{player, ev})
 	}
@@ -226,7 +264,7 @@ func (e *Engine) Run(ctx context.Context) {
 // Step runs one processing cycle. Run calls it; tests may call it directly.
 func (e *Engine) Step() {
 	e.inboxMu.Lock()
-	snap, events := e.inboxSnap, e.inboxEvents
+	uid, snap, events := e.inboxSession, e.inboxSnap, e.inboxEvents
 	e.inboxSnap, e.inboxEvents = nil, nil
 	e.inboxMu.Unlock()
 
@@ -239,6 +277,12 @@ func (e *Engine) Step() {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if uid != e.sessionID {
+		if e.sessionID != "" {
+			e.resetSessionLocked()
+		}
+		e.sessionID = uid
+	}
 	if snap != nil {
 		e.last = snap
 		calls := e.rules.evaluate(snap, e.settings, strat)
@@ -252,6 +296,32 @@ func (e *Engine) Step() {
 		e.handleEventLocked(ev, now)
 	}
 	e.releaseLocked(now, inputs)
+}
+
+func (e *Engine) resetSessionLocked() {
+	e.cancelSession()
+	e.sessionCtx, e.cancelSession = context.WithCancel(context.Background())
+	e.last, e.lastButtons, e.decisionBusy = nil, 0, false
+	e.rules = newRuleState()
+	// IDs and diagnostic counters are process-wide. All speech state is local.
+	e.q.dropped += uint64(e.q.flush())
+	e.q.history, e.q.nextFree = nil, time.Time{}
+	clear(e.q.lastKeyAt)
+	for _, sub := range e.subs {
+		// Only the engine writes or closes these channels, under e.mu.
+		// The subscriber may be reading concurrently, so never block here.
+	drain:
+		for {
+			select {
+			case <-sub.calls:
+			default:
+				break drain
+			}
+		}
+		if sub.notifyReset {
+			sub.calls <- Call{SessionReset: true}
+		}
+	}
 }
 
 func (e *Engine) pushLocked(c Call, now time.Time) *queued {
@@ -301,9 +371,9 @@ func (e *Engine) releaseLocked(now time.Time, in Inputs) {
 }
 
 func (e *Engine) publishLocked(c Call) {
-	for id, ch := range e.subs {
+	for id, sub := range e.subs {
 		select {
-		case ch <- c:
+		case sub.calls <- c:
 		default:
 			e.logger.Debug("engineer subscriber slow; call dropped", "subscriber", id, "key", c.Key)
 		}
@@ -442,17 +512,27 @@ func (e *Engine) Test() Call {
 
 // Subscribe returns a channel of released calls and a cancel func.
 func (e *Engine) Subscribe() (<-chan Call, func()) {
+	return e.subscribe(false)
+}
+
+// SubscribeStream additionally emits an ordered reset marker so a speech
+// client can discard its own queued and currently playing calls.
+func (e *Engine) SubscribeStream() (<-chan Call, func()) {
+	return e.subscribe(true)
+}
+
+func (e *Engine) subscribe(notifyReset bool) (<-chan Call, func()) {
 	ch := make(chan Call, subscriberBuf)
 	e.mu.Lock()
 	id := e.nextSub
 	e.nextSub++
-	e.subs[id] = ch
+	e.subs[id] = subscriber{ch, notifyReset}
 	e.mu.Unlock()
 	return ch, func() {
 		e.mu.Lock()
 		if c, ok := e.subs[id]; ok {
 			delete(e.subs, id)
-			close(c)
+			close(c.calls)
 		}
 		e.mu.Unlock()
 	}
@@ -460,9 +540,10 @@ func (e *Engine) Subscribe() (<-chan Call, func()) {
 
 func (e *Engine) closeSubscribers() {
 	e.mu.Lock()
-	for id, ch := range e.subs {
+	e.cancelSession()
+	for id, sub := range e.subs {
 		delete(e.subs, id)
-		close(ch)
+		close(sub.calls)
 	}
 	e.mu.Unlock()
 }

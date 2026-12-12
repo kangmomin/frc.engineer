@@ -1,7 +1,7 @@
 {
   "name": "minmo-driver-pack",
-  "version": "4.64.1",
-  "description": "F1 Driver Pack for F1 25 setup and telemetry",
+  "version": "4.65.0",
+  "description": "Minmo Driver Pack for F1 25 and F1 26 setup and telemetry",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
@@ -9,10 +9,11 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test electron/*.test.cjs",
     "preview": "vite preview",
+    "verify:win": "node scripts/verify-package.cjs",
     "electron": "electron .",
     "dist": "vite build && electron-builder",
     "dist:win": "vite build && electron-builder --win",
-    "dist:win:unsigned": "vite build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --config.forceCodeSigning=false"
+    "dist:win:unsigned": "vite build && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --config.forceCodeSigning=false --config.win.signExecutable=false"
   },
   "build": {
     "appId": "engineer.frc.setup-manager",
@@ -29,7 +30,8 @@
     },
     "files": [
       "dist/**/*",
-      "electron/**/*"
+      "electron/**/*",
+      "!electron/**/*.test.cjs"
     ],
     "extraResources": [
       {
@@ -45,8 +47,7 @@
       "target": [
         "nsis"
       ],
-      "icon": "electron/icon.ico",
-      "signAndEditExecutable": false
+      "icon": "electron/icon.ico"
     },
     "nsis": {
       "oneClick": true,
@@ -60,6 +61,8 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
@@ -67,8 +70,21 @@
     "cross-env": "^10.1.0",
     "electron": "^44.2.0",
     "electron-builder": "^26.15.3",
+    "js-yaml": "^4.3.2",
     "typescript": "^5.6.3",
     "vite": "^6.4.3",
     "wait-on": "^8.0.3"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "@electron/asar": "4.3.4",
+    "@electron/universal": "3.0.6",
+    "minimatch@>=7 <11.0.8": "11.0.12",
+    "rimraf@2": {
+      "glob": "14.0.9"
+    },
+    "tar@7": "8.1.7"
   }
 }

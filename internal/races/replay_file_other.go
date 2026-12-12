@@ -18,3 +18,5 @@ func openReplayFileContext(ctx context.Context, name string) (io.ReadCloser, err
 	}
 	return os.Open(name)
 }
+
+func openReplayExtent(name string) (*os.File, error) { return os.Open(name) }

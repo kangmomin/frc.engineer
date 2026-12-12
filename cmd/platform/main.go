@@ -167,6 +167,8 @@ func main() {
 	mux.HandleFunc("GET /me/setups/{id}", srv.handleMySetup)
 	mux.HandleFunc("POST /me/setups/{id}", srv.handleUpdateMySetup)
 	mux.HandleFunc("GET /me/listings", srv.handleMyListings)
+	mux.HandleFunc("GET /me/purchases", srv.handleMyPurchases)
+	mux.HandleFunc("GET /me/purchases/{id}", srv.handlePurchasedSnapshot)
 	mux.HandleFunc("GET /market/setups", srv.handleMarketSetups)
 	mux.HandleFunc("GET /market/strategies", srv.handleMarketStrategies)
 	mux.HandleFunc("POST /listings", srv.handleCreateListing)
@@ -1368,6 +1370,53 @@ func (s *server) handleLedger(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, entries)
+}
+
+// Only the buyer's own web session can access purchases. No public listing
+// or View As response includes a buyer's private product.
+func (s *server) handleMyPurchases(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	p, ok := s.gate(ctx, w, r, gateSpec{scope: platformsvc.ScopeWeb, blockBanned: true, permission: rbac.PermMarketRead})
+	if !ok {
+		return
+	}
+	cards, err := s.store.ListMyPurchases(ctx, p.AccountID)
+	if err != nil {
+		s.log.Error("my purchases", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, cards)
+}
+
+func (s *server) handlePurchasedSnapshot(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	p, ok := s.gate(ctx, w, r, gateSpec{scope: platformsvc.ScopeWeb, blockBanned: true, permission: rbac.PermMarketRead})
+	if !ok {
+		return
+	}
+	id, ok := pathUUID(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	payload, err := s.store.PurchasedSnapshot(ctx, p.AccountID, id)
+	if errors.Is(err, platformsvc.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.log.Error("purchased snapshot", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Payload json.RawMessage `json:"payload"`
+	}{payload})
 }
 
 // handlePurchase settles a listing purchase (web scope, banned-checked, rate

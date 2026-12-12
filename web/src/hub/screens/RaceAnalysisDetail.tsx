@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import type { ReactNode } from 'react';
 import { msToTime } from '../format';
 import type { PlatformMySetupParams } from '../data/platform';
-import { SETUP_FIELDS } from '../data/setupFields';
+import { formatSetupValue, SETUP_FIELDS } from '../data/setupFields';
 import type { HubTheme } from '../theme';
 import type {
   RaceAnalysisDetail as RaceAnalysisDetailValue,
@@ -163,7 +163,7 @@ export function RaceAnalysisDetail({ t, detail, selectedIncidentIndex, onSelectI
           {activeTab === 'incidents' && incidentPanel}
         </AnalysisSection>
         {setup && <AnalysisSection title="Shared setup" {...panelProps('setup')} notices={[]}>
-          <KeyValues values={SETUP_FIELDS.map((field) => [field.label, `${Number.isInteger(setup[field.key]) ? setup[field.key] : setup[field.key].toFixed(3)}${field.unit ? ` ${field.unit}` : ''}`])} />
+          <KeyValues values={SETUP_FIELDS.map((field) => [field.label, formatSetupValue(setup[field.key], field.unit, 3)])} />
         </AnalysisSection>}
       </div>
     </article>

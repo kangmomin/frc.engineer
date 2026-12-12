@@ -74,6 +74,35 @@ func TestIngestPlausibleRace(t *testing.T) {
 	}
 }
 
+func TestIngestBatchPreservesAllLapsAndValidity(t *testing.T) {
+	store := testStore(t)
+	ctx := context.Background()
+	id, err := store.UpsertSteamAccount(ctx, steamA, "P", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	laps := make([]UploadLap, maxLapsPerUpload)
+	for i := range laps {
+		laps[i] = vlap(i+1, 90000+uint32(i))
+		laps[i].Valid = i%2 == 1
+	}
+	res := ingest(t, store, id, "full-batch", 99, laps...)
+	if res.StoredLaps != len(laps) || res.ValidLaps != len(laps)/2 || res.BestLapMS != 90001 {
+		t.Fatalf("mixed batch: %+v", res)
+	}
+	var stored, matched int
+	err = store.pool.QueryRow(ctx, `SELECT count(*), count(*) FILTER (
+		WHERE lap_ms = 89999 + lap_number AND s1_ms + s2_ms + s3_ms = lap_ms
+		AND valid = (lap_number % 2 = 0))
+		FROM platform.laps WHERE race_id = $1`, res.RaceID).Scan(&stored, &matched)
+	if err != nil || stored != len(laps) || matched != stored {
+		t.Fatalf("stored %d matching %d: %v", stored, matched, err)
+	}
+	if retry := ingest(t, store, id, "full-batch", 99, laps...); !retry.Duplicate || retry.RaceID != res.RaceID {
+		t.Fatalf("retry: %+v", retry)
+	}
+}
+
 func TestIngestOutOfBoundsNotPlausible(t *testing.T) {
 	store := testStore(t)
 	ctx := context.Background()

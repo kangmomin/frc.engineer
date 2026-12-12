@@ -1,3 +1,6 @@
+import layout from '../TelemetryLayout.module.css';
+import { useLiveInput } from '../../shell/useLiveInput';
+import { InputNotice } from '../../shell/InputNotice';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { getQualifyingBestLapTime, sortQualifyingDrivers } from '../../components/qualifying/leaderboardOrder';
@@ -38,6 +41,7 @@ export interface QualifyingViewProps {
  * useSectorAccumulator를 조합해 각 패널의 VM을 조립한다.
  */
 export function QualifyingView({ controls }: QualifyingViewProps) {
+  const inputStatus = useLiveInput();
   const { driversRaw, session, playerIndex, gameFormat } = useTelemetryStore(
     useShallow((s) => ({
       driversRaw: s.pitwallState?.drivers,
@@ -128,7 +132,7 @@ export function QualifyingView({ controls }: QualifyingViewProps) {
   const cutoffLabel = `${segment.segment} CUTOFF`;
 
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
+    <div className={layout.view}>
       <QualifyingHeader
         controls={controls}
         gpTitle={(session.trackName ?? '').toUpperCase() || 'GRAND PRIX'}
@@ -145,12 +149,13 @@ export function QualifyingView({ controls }: QualifyingViewProps) {
         status={raceStatus}
         is2026={is2026}
       />
-      <main style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 312px', gap: 11 }}>
+      <InputNotice status={inputStatus} />
+      <main className={layout.quali}>
         <ClassificationPanel rows={rows} detail={`${segment.segment} · ${allDrivers.length} cars`} cutoffLabel={cutoffLabel} />
-        <aside style={{ minHeight: 0, display: 'flex', flexDirection: 'column', gap: 9, overflowY: 'auto' }}>
-          <TrackTrafficPanel lap={myLap} detail={player ? player.name : '—'} />
+        <aside className={layout.details}>
+          {!inputStatus && <TrackTrafficPanel lap={myLap} detail={player ? player.name : '—'} />}
           <MyLapPanel lap={myLap} detail={player ? player.name : '—'} />
-          <CutoffWatchPanel cutoff={cutoffWatch} detail={segment.segment} />
+          {!inputStatus && <CutoffWatchPanel cutoff={cutoffWatch} detail={segment.segment} />}
           <WeatherPanel weather={weather} weatherStep={weatherStep} onStepChange={setWeatherStep} />
         </aside>
       </main>
@@ -160,9 +165,9 @@ export function QualifyingView({ controls }: QualifyingViewProps) {
 
 function QualifyingEmpty({ controls, message, sub, actions }: { controls: ShellControls; message: string; sub?: string; actions?: ReactNode }) {
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
-      <header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 14, background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: '11px 18px', boxShadow: 'var(--shadow-panel)' }}>
-        <NavTabs active={controls.view} onNavigate={controls.onNavigate} disabled={controls.navDisabled} />
+    <div className={layout.view}>
+      <header className={layout.waiting}>
+        <NavTabs controls={controls} />
         <div style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 16 }}>QUALI</div>
       </header>
       <div role="status" aria-live="polite" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-muted)' }}>

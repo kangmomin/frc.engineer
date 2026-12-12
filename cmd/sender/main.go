@@ -39,7 +39,7 @@ import (
 	"github.com/pion/webrtc/v4"
 )
 
-var appVersion = "v4.64.1"
+var appVersion = "v4.65.0"
 
 // trackStrategyConfig holds per-track strategy overlay settings.
 type trackStrategyConfig struct {
@@ -64,6 +64,7 @@ type senderConfig struct {
 	OverlayWindows       *overlayWindowSettings   `json:"overlayWindows,omitempty"`
 	PlatformBaseURL      string                   `json:"platformBaseUrl,omitempty"`
 	UploadToken          string                   `json:"uploadToken,omitempty"`
+	UploadOwner          uploadOwner              `json:"uploadOwner,omitzero"`
 	// OverlayLanBind opt-in: 설정/오버레이 HTTP 서버를 전 인터페이스에 바인드해
 	// 듀얼PC/OBS 등 LAN 기기에서 /radar·/weather·/strategy 접근을 복원한다.
 	// 기본 false(루프백 전용) — 켜면 설정 API도 LAN에 노출되므로 명시적 선택일 때만.
@@ -182,40 +183,11 @@ func loadICEServers(raw string) ([]webrtc.ICEServer, error) {
 	return filtered, nil
 }
 
-func loadSenderConfig() *senderConfig {
-	data, err := os.ReadFile(senderConfigFilePath())
-	if err != nil {
-		return nil
-	}
-	var cfg senderConfig
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		slog.Warn("failed to parse sender config, using defaults", "path", senderConfigFilePath(), "error", err)
-		return nil
-	}
-	return &cfg
-}
-
-func saveSenderConfig(cfg senderConfig) error {
-	path := senderConfigFilePath()
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	// tmp+rename 원자적 교체: 저장 중 크래시가 나도 기존 config가 깨지지 않게 한다.
-	// (races.FileStorage.Save와 동일 패턴)
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+func configWriteError(w http.ResponseWriter, logger *slog.Logger, err error) {
+	logger.Error("failed to persist sender config", "error", err)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusInternalServerError)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": "설정 파일을 저장하지 못했습니다. 저장 공간과 폴더 권한을 확인한 뒤 다시 시도해 주세요."})
 }
 
 func buildSenderState(saveFiles, trackRecording bool, dataStorageMode rtconfig.DataStorageMode) dto.SenderState {
@@ -378,7 +350,10 @@ func main() {
 	saveFiles := strings.EqualFold(os.Getenv("SAVE_FILES"), "true") || os.Getenv("SAVE_FILES") == "1"
 	dataStorageMode := rtconfig.DataStorageModeResultOnly
 	trackRecording := saveFiles
-	savedConfig := loadSenderConfig()
+	configStore, savedConfig := openSenderConfig(senderConfigFilePath())
+	if configStore.readErr != nil {
+		logger.Error("sender configuration is read-only until restart", "error", configStore.readErr)
+	}
 
 	// Override with saved config (persisted from previous session)
 	if saved := savedConfig; saved != nil {
@@ -445,7 +420,7 @@ func main() {
 	// Create DataChannel broadcaster
 	broadcaster := rtc.NewDataChannelBroadcaster(peerManager)
 
-	// Create telemetry processor (pitwallState at 4Hz, skip dashboard telemetry)
+	// Create telemetry processor (pitwallState normally at 4Hz, skip dashboard telemetry)
 	processor := telemetry.NewProcessor(parser, broadcaster, 0, logger, trackStore)
 	processor.SetDashboardEnabled(false)
 
@@ -571,6 +546,17 @@ func main() {
 	}
 	// Sealed-ID 업로드 상태: 세션당 단일 로컬 ID + 업로드 사이드카 + 부팅 sweep.
 	upState := newUploadState(resolveSenderStoragePath("data", "races"), logger)
+	appCtx := ctx
+	initialOwner := ownerFor(cfgPlatformBaseURL, cfgUploadToken, "")
+	if savedConfig != nil && initialOwner.matches(savedConfig.UploadOwner) {
+		initialOwner = savedConfig.UploadOwner
+	}
+	upState.bindings.bind(appCtx, initialOwner)
+	processor.SetSessionObserver(func(uid uint64) {
+		upState.bindings.beginSession(uid)
+		radioEngine.ObserveSession(uid)
+		broadcaster.ObserveSession(uid)
+	})
 	var raceSummaryMu sync.RWMutex
 	var latestRaceSummary *races.RaceSummary
 	var sessionAnalysisCacheMu sync.RWMutex
@@ -609,23 +595,17 @@ func main() {
 		return peerManager.SendToBuffered(peerID, payload, maxRaceReplaySendWait)
 	}
 
+	// Readers and background writers share a generation lock and projection
+	// cache, including when recording is toggled off and on again.
 	getRaceArchiveStorage := func() (*races.FileStorage, error) {
 		cfgMu.Lock()
-		rs := raceStorage
-		cfgMu.Unlock()
-		if rs != nil {
-			return rs, nil
+		defer cfgMu.Unlock()
+		if raceStorage != nil {
+			return raceStorage, nil
 		}
-		return races.NewFileStorage(resolveSenderStoragePath("data", "races"), logger)
-	}
-
-	cloneRaceSummaryWithoutReplay := func(summary *races.RaceSummary) *races.RaceSummary {
-		if summary == nil {
-			return nil
-		}
-		cloned := *summary
-		cloned.Replay = nil
-		return &cloned
+		var err error
+		raceStorage, err = races.NewFileStorage(resolveSenderStoragePath("data", "races"), logger)
+		return raceStorage, err
 	}
 
 	loadRaceSummaryWithoutReplay := func(raceID string) (*races.RaceSummary, error) {
@@ -633,17 +613,7 @@ func main() {
 		if err != nil {
 			return nil, err
 		}
-		summary, err := rs.Load(raceID)
-		if err != nil {
-			return nil, err
-		}
-		return cloneRaceSummaryWithoutReplay(summary), nil
-	}
-
-	// 부팅 sweep: 업로드 안 된 요약(오프라인/크래시/체크포인트 저장분)을 재시도한다.
-	// 페어링돼 있을 때만 — sweep 내부에서 요청별 deadline과 중단 조건을 관리한다.
-	if cfgUploadToken != "" {
-		go upState.sweep(ctx, cfgPlatformBaseURL, cfgUploadToken, loadRaceSummaryWithoutReplay)
+		return rs.LoadSummary(raceID)
 	}
 
 	streamRaceArchiveList := func(peerID, requestID string) {
@@ -1144,13 +1114,17 @@ func main() {
 		}
 	}
 
-	processor.SetRaceSummarySaveCallback(func(sessionUID uint64, counts telemetry.RaceSummaryCounts, timeline []dto.RaceControlNotification, state *dto.PitwallState, detail *dto.RaceDetailInput) error {
+	processor.SetRaceSummaryWriter(func(sessionUID uint64, counts telemetry.RaceSummaryCounts, timeline []dto.RaceControlNotification, state *dto.PitwallState, detail *dto.RaceDetailInput) func() error {
 		cfgMu.Lock()
 		rs := raceStorage
 		saveEnabled := cfgSaveFiles
 		storageMode := cfgDataStorageMode
 		token := cfgUploadToken
 		base := cfgPlatformBaseURL
+		owner := upState.bindings.sessionOwner(sessionUID)
+		if !owner.matches(upState.bindings.current()) {
+			token = ""
+		}
 		cfgMu.Unlock()
 
 		// saveFiles는 로컬 파일(요약/리플레이/패킷) 저장 여부만 정한다 — 요약 생성,
@@ -1195,68 +1169,88 @@ func main() {
 				}
 			}
 		}
-		var savedID string
-		var saveErr error
-		if saveEnabled && rs != nil {
-			// 세션당 단일 ID 재사용(sealed면 새 ID) + 재시작 병합은 upState가 처리한다.
-			savedID, saveErr = upState.saveWithStableID(rs, sessionUID, summary)
-			if saveErr != nil {
-				logger.Error("failed to save race summary", "error", saveErr)
+		return func() error {
+			trigger := ""
+			if detail != nil {
+				trigger = detail.FinalizeTrigger
 			}
-		}
-		// Saving may merge prior capture data and assign the stable ID. Publish
-		// only after those mutations finish so readers see an immutable summary.
-		raceSummaryMu.Lock()
-		latestRaceSummary = summary
-		raceSummaryMu.Unlock()
+			var savedID string
+			var saveErr error
+			if saveEnabled && rs != nil {
+				// 세션당 단일 ID 재사용(sealed면 새 ID) + 재시작 병합은 upState가 처리한다.
+				savedID, saveErr = persistSnapshot(trigger, func() (string, error) {
+					return upState.saveOwned(rs, sessionUID, summary, owner)
+				})
+				if savedID != "" && saveErr != nil {
+					logger.Error("recording saved, upload held for owner review", "id", savedID, "error", saveErr)
+				} else if saveErr != nil {
+					logger.Error("failed to save race summary", "error", saveErr)
+				}
+			}
+			// Saving may merge prior capture data and assign the stable ID. Publish
+			// only after those mutations finish so readers see an immutable summary.
+			summary.Replay = nil
+			raceSummaryMu.Lock()
+			latestRaceSummary = summary
+			raceSummaryMu.Unlock()
 
-		trigger := ""
-		if detail != nil {
-			trigger = detail.FinalizeTrigger
-		}
+			// idle-timeout(일시정지 3분)·shutdown 체크포인트는 백그라운드 보존 저장일 뿐,
+			// 세션 종료 신호가 아니다 — 진행 중 레이스의 뷰어에 디브리프를 쏘면 오동작.
+			// 게임 이벤트 유래 저장(SEND/CHQF/RCWN)만 기존 타이밍대로 방송한다.
+			if trigger != "idle-timeout" && trigger != "shutdown" {
+				// Strip the (potentially large) replay frames before the DataChannel push —
+				// the rich Detail (~50-60KB player-centric) stays within the SCTP budget,
+				// but the full replay would not. Mirrors cmd/server's broadcast strip.
+				broadcastSummary := stripPrivateCapture(summary)
+				broadcastSummary.Replay = nil
+				broadcastSummary.Incidents = nil // 미트리밍 클립 블록도 SCTP 예산 밖 — 전송 제외
+				broadcaster.BroadcastRaceResult(broadcastSummary)
+			}
 
-		// idle-timeout(일시정지 3분)·shutdown 체크포인트는 백그라운드 보존 저장일 뿐,
-		// 세션 종료 신호가 아니다 — 진행 중 레이스의 뷰어에 디브리프를 쏘면 오동작.
-		// 게임 이벤트 유래 저장(SEND/CHQF/RCWN)만 기존 타이밍대로 방송한다.
-		if trigger != "idle-timeout" && trigger != "shutdown" {
-			// Strip the (potentially large) replay frames before the DataChannel push —
-			// the rich Detail (~50-60KB player-centric) stays within the SCTP budget,
-			// but the full replay would not. Mirrors cmd/server's broadcast strip.
-			broadcastSummary := stripPrivateCapture(summary)
-			broadcastSummary.Replay = nil
-			broadcastSummary.Incidents = nil // 미트리밍 클립 블록도 SCTP 예산 밖 — 전송 제외
-			broadcaster.BroadcastRaceResult(broadcastSummary)
-		}
-
-		// Auto-upload: fire-and-forget so a slow/failed network never blocks the
-		// save path. Always on when paired — pairing is the upload consent gate.
-		// final-class 저장만 즉시 업로드한다 — 체크포인트(idle/shutdown/CHQF/RCWN)는
-		// 세션이 끝났다는 보장이 없어, 종료가 확정되는 경로(sweep/후속 final)에 맡긴다.
-		if token != "" && isFinalClassTrigger(trigger) {
-			if req, ok := buildUploadRequest(summary, logger); ok {
-				uploadID := savedID
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), uploadHTTPTimeout)
-					defer cancel()
-					if uploadID != "" {
-						if _, status, err := upState.uploadSealed(ctx, base, token, uploadID, loadRaceSummaryWithoutReplay); err != nil {
-							logger.Warn("auto-upload failed", "id", uploadID, "status", status, "error", err)
-						} else {
-							logger.Info("race auto-uploaded", "id", uploadID)
+			// Auto-upload: fire-and-forget so a slow/failed network never blocks the
+			// save path. Always on when paired — pairing is the upload consent gate.
+			// final-class 저장만 즉시 업로드한다 — 체크포인트(idle/shutdown/CHQF/RCWN)는
+			// 세션이 끝났다는 보장이 없어, 종료가 확정되는 경로(sweep/후속 final)에 맡긴다.
+			// A saved file without durable owner metadata must stay local for
+			// review. Do not bypass the seal through the no-storage path.
+			if token != "" && isFinalClassTrigger(trigger) && (savedID == "" || saveErr == nil) {
+				if req, ok := buildUploadRequest(summary, logger); ok {
+					uploadID := savedID
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), uploadHTTPTimeout)
+						defer cancel()
+						if uploadID != "" {
+							if _, status, err := upState.uploadFor(ctx, base, token, uploadID, loadRaceSummaryWithoutReplay, true); err != nil {
+								logger.Warn("auto-upload failed", "id", uploadID, "status", status, "error", err)
+							} else {
+								logger.Info("race auto-uploaded", "id", uploadID)
+							}
+							return
 						}
-						return
-					}
-					// 로컬 저장 없음(저장 꺼짐/실패) — 기존 경로 그대로 직접 업로드.
-					if _, status, err := uploadRace(ctx, base, token, req); err != nil {
-						logger.Warn("auto-upload failed", "id", summary.ID, "status", status, "error", err)
-					} else {
-						logger.Info("race auto-uploaded", "id", summary.ID)
-					}
-				}()
+						// 로컬 저장 없음(저장 꺼짐/실패) — 기존 경로 그대로 직접 업로드.
+						uploadCtx, release, active, err := upState.bindings.request(ctx, base, token)
+						if err != nil {
+							return
+						}
+						defer release()
+						if !owner.matches(active) {
+							return
+						}
+						if _, status, err := uploadRace(uploadCtx, base, token, req); err != nil {
+							logger.Warn("auto-upload failed", "id", summary.ID, "status", status, "error", err)
+						} else {
+							logger.Info("race auto-uploaded", "id", summary.ID)
+						}
+					}()
+				}
 			}
+			// A committed recording with a failed sidecar needs manual review.
+			// Re-queuing it would mint a duplicate file without ownership.
+			if savedID != "" {
+				return nil
+			}
+			return saveErr
 		}
-		// 저장 실패를 processor에 알린다 — final-class면 finalSavePending으로 idle 재시도.
-		return saveErr
 	})
 
 	// Start components
@@ -1346,9 +1340,32 @@ func main() {
 			OverlayWindows:       cloneOverlayWindowSettings(cfgOverlayWindows),
 			PlatformBaseURL:      cfgPlatformBaseURL,
 			UploadToken:          cfgUploadToken,
+			UploadOwner:          upState.bindings.current(),
 			OverlayLanBind:       cfgOverlayLanBind,
 			Engineer:             &engineerCopy,
 		}
+	}
+
+	// Resolve legacy configurations once. The current credential can retry its
+	// own records offline, but a different credential needs a confirmed account.
+	if cfgUploadToken != "" {
+		go func(base, token string) {
+			if initialOwner.Account == "" {
+				owner := fetchUploadOwner(appCtx, base, token)
+				cfgMu.Lock()
+				resolved := upState.bindings.resolve(owner)
+				if resolved && owner.Account != "" {
+					if err := configStore.save(buildSenderConfigSnapshot()); err != nil {
+						logger.Warn("failed to cache upload identity", "error", err)
+					}
+				}
+				cfgMu.Unlock()
+				if !resolved {
+					return
+				}
+			}
+			upState.sweep(appCtx, base, token, loadRaceSummaryWithoutReplay)
+		}(cfgPlatformBaseURL, cfgUploadToken)
 	}
 
 	persistOverlayWindow := func(kind string, state overlayWindowState) {
@@ -1366,7 +1383,7 @@ func main() {
 			cfgMu.Unlock()
 			return
 		}
-		if err := saveSenderConfig(buildSenderConfigSnapshot()); err != nil {
+		if err := configStore.save(buildSenderConfigSnapshot()); err != nil {
 			logger.Warn("failed to save overlay window config", "kind", kind, "error", err)
 		}
 		cfgMu.Unlock()
@@ -1430,10 +1447,14 @@ func main() {
 
 	radioAPI := &engineerAPI{eng: radioEngine, persist: func(next engineer.Settings) error {
 		cfgMu.Lock()
-		cfgEngineer = next
+		defer cfgMu.Unlock()
 		persisted := buildSenderConfigSnapshot()
-		cfgMu.Unlock()
-		return saveSenderConfig(persisted)
+		persisted.Engineer = &next
+		if err := configStore.save(persisted); err != nil {
+			return err
+		}
+		cfgEngineer = next
+		return nil
 	}}
 	mux.HandleFunc("GET /radio", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -1545,6 +1566,7 @@ func main() {
 			"weatherActive":      weatherOv.IsRunning(),
 			"banned":             processor.IsBanned(),
 			"paired":             paired,
+			"configError":        configStore.problem(),
 			"permissions":        perms,
 			"strategyActive":     strategyOv.IsRunning(),
 			"radioActive":        radioOv.IsRunning(),
@@ -1582,6 +1604,9 @@ func main() {
 		func() *races.FileStorage {
 			cfgMu.Lock()
 			defer cfgMu.Unlock()
+			if !cfgSaveFiles {
+				return nil
+			}
 			return raceStorage
 		}, logger,
 	))
@@ -1610,7 +1635,7 @@ func main() {
 
 	mux.HandleFunc("GET /api/replay/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		if !races.IsSafeID(id) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": "invalid race id"})
@@ -1628,7 +1653,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Cache-Control", "no-store")
 
-		if err := rs.StreamReplayNDJSON(id, w); err != nil {
+		if err := rs.StreamReplayNDJSONContext(r.Context(), id, w); err != nil {
 			if errors.Is(err, os.ErrNotExist) || errors.Is(err, races.ErrUnsafeID) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusNotFound)
@@ -1642,7 +1667,7 @@ func main() {
 
 	mux.HandleFunc("GET /api/races/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
-		if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		if !races.IsSafeID(id) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": "invalid race id"})
@@ -1693,20 +1718,26 @@ func main() {
 			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 			return
 		}
+		owner := fetchUploadOwner(ctx, base, token)
 		cfgMu.Lock()
+		nextConfig := buildSenderConfigSnapshot()
+		nextConfig.UploadToken = token
+		nextConfig.UploadOwner = owner
+		if err := configStore.save(nextConfig); err != nil {
+			cfgMu.Unlock()
+			configWriteError(w, logger, err)
+			return
+		}
 		wasPaired := cfgUploadToken != ""
 		wasAllowed := !cfgPermsFetched || rbac.HasPermission(cfgPermissions, rbac.PermBroadcastCreate)
 		cfgUploadToken = token
+		upState.bindings.bind(appCtx, owner)
 		// 재페어링은 계정이 바뀌었을 수 있다 — 이전 계정의 권한 캐시를 무효화한다
 		// (새 계정은 fetch 성공 전까지 fail-open; 이전 거부가 이월되지 않음).
 		cfgPermissions = nil
 		cfgPermsFetched = false
 		radioEngine.SetRelay(decision.Relay{}, decisionRelayChecking)
-		saveErr := saveSenderConfig(buildSenderConfigSnapshot())
 		cfgMu.Unlock()
-		if saveErr != nil {
-			logger.Warn("failed to persist upload token", "error", saveErr)
-		}
 		// 신규 페어링, 또는 직전 계정이 송출 거부로 세션이 닫혀 있던 재페어링이면
 		// 연결을 (재)시작한다. 이미 연결·허용 상태의 재페어링은 건드리지 않는다.
 		if (!wasPaired || !wasAllowed) && shouldBeConnected() {
@@ -1716,7 +1747,7 @@ func main() {
 		go refreshPermissions()
 		// 페어링 직후 미업로드 요약 sweep — 부팅 시 미페어링이었던 경우의 백스톱.
 		// (요청 ctx와 무관하게 돌도록 Background; sweep이 요청별 deadline을 관리한다.)
-		go upState.sweep(context.Background(), base, token, loadRaceSummaryWithoutReplay)
+		go upState.sweep(appCtx, base, token, loadRaceSummaryWithoutReplay)
 		json.NewEncoder(w).Encode(map[string]bool{"paired": true})
 	})
 
@@ -1730,13 +1761,20 @@ func main() {
 		json.NewEncoder(w).Encode(map[string]any{
 			"paired":          paired,
 			"platformBaseUrl": defaultHubBaseURL,
+			"configError":     configStore.problem(),
 		})
 	})
+
+	mux.HandleFunc("GET /api/upload/pending", upState.reviewHandler(func() (string, string) {
+		cfgMu.Lock()
+		defer cfgMu.Unlock()
+		return cfgPlatformBaseURL, cfgUploadToken
+	}, getRaceArchiveStorage))
 
 	mux.HandleFunc("POST /api/races/{id}/upload", func(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSpace(r.PathValue("id"))
 		w.Header().Set("Content-Type", "application/json")
-		if id == "" || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
+		if !races.IsSafeID(id) {
 			w.WriteHeader(http.StatusBadRequest)
 			json.NewEncoder(w).Encode(map[string]string{"error": "invalid race id"})
 			return
@@ -1752,16 +1790,31 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), uploadHTTPTimeout)
 		defer cancel()
-		result, status, err := upState.uploadSealed(ctx, base, token, id, loadRaceSummaryWithoutReplay)
+		var choice struct {
+			Confirmation string `json:"confirmation"`
+		}
+		if r.ContentLength != 0 {
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&choice); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				json.NewEncoder(w).Encode(map[string]string{"error": "업로드 요청을 확인하세요."})
+				return
+			}
+		}
+		load := upState.reviewedLoader(base, token, choice.Confirmation, loadRaceSummaryWithoutReplay)
+		result, status, err := upState.uploadSealed(ctx, base, token, id, load)
 		if err != nil {
 			code := http.StatusBadGateway
 			message := err.Error()
 			switch {
 			case errors.Is(err, os.ErrNotExist):
 				code, message = http.StatusNotFound, "race summary not found"
+			case errors.Is(err, errUploadReview):
+				code, message = http.StatusConflict, "계정과 경기 기록을 목록에서 다시 확인하세요."
 			case errors.Is(err, errUploadSnapshot):
 				logger.Error("failed to load race summary for upload", "id", id, "error", err)
 				code, message = http.StatusInternalServerError, "failed to load race summary"
+			case errors.Is(err, errUploadOwner):
+				code, message = http.StatusConflict, "다른 계정에 연결된 기록입니다. 기존 계정으로 페어링해 주세요."
 			case errors.Is(err, errNoUploadableLaps):
 				code, message = http.StatusUnprocessableEntity, "이 레이스에는 업로드할 랩 데이터가 없습니다"
 			case status == http.StatusUnauthorized || status == http.StatusForbidden:
@@ -1825,6 +1878,7 @@ func main() {
 	})
 
 	mux.HandleFunc("GET /api/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		cfgMu.Lock()
 		port := cfgUDPPort
 		sf := cfgSaveFiles
@@ -1886,15 +1940,19 @@ func main() {
 
 		cfgMu.Lock()
 		nextHotkeys := mergeOverlayHotkeys(body.OverlayHotkeys, cfgOverlayHotkeys)
+		persisted := buildSenderConfigSnapshot()
+		persisted.EngineerDashboardURL = nextDashboardURL
+		persisted.OverlayPresets = nextPresets
+		persisted.OverlayHotkeys = cloneOverlayHotkeys(nextHotkeys)
+		if err := configStore.save(persisted); err != nil {
+			cfgMu.Unlock()
+			configWriteError(w, logger, err)
+			return
+		}
 		cfgEngineerDashboardURL = nextDashboardURL
 		cfgOverlayPresets = nextPresets
 		cfgOverlayHotkeys = nextHotkeys
-		persisted := buildSenderConfigSnapshot()
 		cfgMu.Unlock()
-
-		if err := saveSenderConfig(persisted); err != nil {
-			logger.Warn("failed to save sender local-ops config", "error", err)
-		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
@@ -1946,6 +2004,7 @@ func main() {
 	})
 
 	mux.HandleFunc("PUT /api/config", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		var body struct {
 			UDPPort                            int                      `json:"udpPort"`
 			SaveFiles                          bool                     `json:"saveFiles"`
@@ -2001,13 +2060,24 @@ func main() {
 			nextRoomName = "Sender Room"
 		}
 		nextRoomPassword := body.RoomPassword
-		cfgEngineerDashboardURL = normalizeEngineerDashboardURL("")
+		next := buildSenderConfigSnapshot()
+		next.EngineerDashboardURL = normalizeEngineerDashboardURL("")
 		if body.OverlayPresets != nil {
-			cfgOverlayPresets = normalizeOverlayPresets(*body.OverlayPresets)
+			next.OverlayPresets = normalizeOverlayPresets(*body.OverlayPresets)
 		}
+		nextHotkeys := cfgOverlayHotkeys
 		if body.OverlayHotkeys != nil {
-			cfgOverlayHotkeys = normalizeOverlayHotkeys(*body.OverlayHotkeys)
+			nextHotkeys = normalizeOverlayHotkeys(*body.OverlayHotkeys)
 		}
+		next.OverlayHotkeys = cloneOverlayHotkeys(nextHotkeys)
+		next.UDPPort = body.UDPPort
+		next.RoomName, next.RoomPassword = nextRoomName, nextRoomPassword
+		next.SaveFiles = body.SaveFiles
+		next.TrackRecording = body.TrackRecording
+		if body.DataStorageMode != "" {
+			next.DataStorageMode = rtconfig.NormalizeDataStorageMode(body.DataStorageMode)
+		}
+		next.ForwardTargets = append([]rtconfig.ForwardTarget{}, body.ForwardTargets...)
 
 		if body.TrackRecording && !cfgTrackRecording {
 			currentTrack := getCurrentTrack(trackState, trackStore)
@@ -2023,49 +2093,54 @@ func main() {
 			}
 		}
 
-		// Rebind UDP port if changed
-		if body.UDPPort != cfgUDPPort {
-			if err := udpListener.Rebind(body.UDPPort); err != nil {
+		// Prepare resources before persisting. No runtime setting is changed
+		// if the write fails, including the old UDP socket and room password.
+		nextStorage := raceStorage
+		if next.SaveFiles && nextStorage == nil {
+			var err error
+			nextStorage, err = races.NewFileStorage(resolveSenderStoragePath("data", "races"), logger)
+			if err != nil {
+				configWriteError(w, logger, err)
+				return
+			}
+		}
+		if next.UDPPort != cfgUDPPort {
+			var writeErr error
+			if err := udpListener.RebindAndCommit(next.UDPPort, func() error { writeErr = configStore.save(next); return writeErr }); err != nil {
+				if writeErr != nil {
+					configWriteError(w, logger, writeErr)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusConflict)
 				json.NewEncoder(w).Encode(map[string]string{"error": fmt.Sprintf("rebind failed: %v", err)})
 				return
 			}
-			logger.Info("UDP port changed", "from", cfgUDPPort, "to", body.UDPPort)
-			cfgUDPPort = body.UDPPort
+			logger.Info("UDP port changed", "from", cfgUDPPort, "to", next.UDPPort)
+			cfgUDPPort = next.UDPPort
 			udpBindError = nil
-		} else if udpBindError != nil {
-			// 같은 포트 저장은 즉시 재시도만 한다 — 아직 점유 중이어도 다른 설정 저장은 막지 않는다.
-			if err := udpListener.Rebind(cfgUDPPort); err == nil {
-				logger.Info("UDP listener bound on config save", "port", cfgUDPPort)
+		} else {
+			if err := configStore.save(next); err != nil {
+				configWriteError(w, logger, err)
+				return
+			}
+			if udpBindError != nil && udpListener.Rebind(cfgUDPPort) == nil {
 				udpBindError = nil
 			}
 		}
-
-		nextDataStorageMode := cfgDataStorageMode
-		if body.DataStorageMode != "" {
-			nextDataStorageMode = rtconfig.NormalizeDataStorageMode(body.DataStorageMode)
+		cfgEngineerDashboardURL = next.EngineerDashboardURL
+		cfgOverlayPresets = next.OverlayPresets
+		cfgOverlayHotkeys = nextHotkeys
+		nextDataStorageMode := next.DataStorageMode
+		if next.SaveFiles {
+			raceStorage = nextStorage
 		}
-
 		// Toggle save files and storage mode.
 		saveFilesChanged := body.SaveFiles != cfgSaveFiles
 		storageModeChanged := nextDataStorageMode != cfgDataStorageMode
 		if saveFilesChanged || storageModeChanged {
 			cfgSaveFiles = body.SaveFiles
 			cfgDataStorageMode = nextDataStorageMode
-
-			if cfgSaveFiles {
-				if raceStorage == nil {
-					rs, err := races.NewFileStorage(resolveSenderStoragePath("data", "races"), logger)
-					if err != nil {
-						logger.Warn("failed to create race storage", "error", err)
-					} else {
-						raceStorage = rs
-					}
-				}
-			} else {
-				raceStorage = nil
-			}
 
 			wantPacketLogging := cfgSaveFiles && cfgDataStorageMode == rtconfig.DataStorageModeAdvanced
 			if wantPacketLogging {
@@ -2110,11 +2185,6 @@ func main() {
 		copy(cfgForwardTargets, body.ForwardTargets)
 		forwarder.UpdateTargets(body.ForwardTargets)
 		logger.Info("forward targets updated", "count", len(body.ForwardTargets))
-
-		// Persist config to disk
-		if err := saveSenderConfig(buildSenderConfigSnapshot()); err != nil {
-			logger.Warn("failed to save sender config", "error", err)
-		}
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{
@@ -2194,7 +2264,7 @@ func main() {
 	actualSettingsPort := settingsPort
 	// ReadHeaderTimeout만 설정한다 — 전역 WriteTimeout은 장수명 SSE 스트림을
 	// 끊어버리므로 쓰기 데드라인은 SSE 핸들러의 per-write 데드라인으로 처리한다.
-	settingsSrv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	settingsSrv := &http.Server{Handler: configStore.protect(mux), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		basePort := 0
 		fmt.Sscanf(settingsPort, "%d", &basePort)

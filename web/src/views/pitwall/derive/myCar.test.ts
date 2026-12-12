@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DriverInfo, SessionInfo } from '../../../types/telemetry';
-import { deriveMyCar, formatAheadGap, formatBattlePace, formatBehindGap } from './myCar';
+import { averageWear, deriveMyCar, formatAheadGap, formatBattlePace, formatBehindGap } from './myCar';
 
 function makeDriver(overrides: Partial<DriverInfo> = {}): DriverInfo {
   return {
@@ -185,5 +185,14 @@ describe('deriveMyCar', () => {
     const player = makeDriver({ index: 0, position: 1, tireWear: [20, 20, 30, 30] });
     const vm = deriveMyCar(player, [player], null);
     expect(vm?.wearText).toBe('25%');
+  });
+});
+
+describe('averageWear', () => {
+  it('distinguishes zero wear from missing or invalid samples', () => {
+    expect(averageWear(makeDriver({ tyreSetWear: 0, tireWear: [] }))).toBe(0);
+    expect(averageWear(makeDriver({ tyreSetWear: 255, tireWear: [16, 18, 20, 22] }))).toBe(19);
+    expect(averageWear(makeDriver({ tyreSetWear: undefined, tireWear: [] }))).toBeNull();
+    expect(averageWear(makeDriver({ tyreSetWear: undefined, tireWear: [1, NaN, 3, 4] }))).toBeNull();
   });
 });

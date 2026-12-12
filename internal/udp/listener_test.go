@@ -394,3 +394,26 @@ func TestUnboundListenerCloseBeforeStart(t *testing.T) {
 	}
 	listener.Start(context.Background())
 }
+
+func TestRebindRejectsUnpersistedPort(t *testing.T) {
+	l, err := NewListener(0, 8, udpTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	startTestListener(t, l)
+	before := listenerAddress(l)
+	writeErr := errors.New("storage unavailable")
+	if err := l.RebindAndCommit(0, func() error { return writeErr }); !errors.Is(err, writeErr) {
+		t.Fatal(err)
+	}
+	if listenerAddress(l).Port != before.Port {
+		t.Fatal("lost original port")
+	}
+	data := make([]byte, packets.PacketHeaderSize)
+	sendTestPacket(t, l, data)
+	select {
+	case <-l.Packets():
+	case <-time.After(time.Second):
+		t.Fatal("no packets after failed config save")
+	}
+}

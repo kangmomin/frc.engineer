@@ -1,3 +1,5 @@
+import { formatTimeLeft } from '../../utils/formatters';
+import layout from '../TelemetryLayout.module.css';
 import { NavTabs } from '../../shell/NavTabs';
 import type { ShellControls } from '../../shell/types';
 import { WeatherIcon } from '../../ui';
@@ -16,14 +18,6 @@ const STATUS_COLOR: Record<StatusTone, string> = {
 const CLOCK_WARNING_SECONDS = 90;
 const Q_SEGMENT_CHIPS = ['Q1', 'Q2', 'Q3'] as const;
 const SS_SEGMENT_CHIPS = ['SS1', 'SS2', 'SS3'] as const;
-
-/** 레거시 `formatTimeLeft`(QualifyingDashboard.tsx:500-505) 이식. */
-function formatTimeLeft(seconds?: number): string {
-  if (seconds == null || seconds <= 0) return '--:--';
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${String(s).padStart(2, '0')}`;
-}
 
 export interface QualifyingHeaderProps {
   controls: ShellControls;
@@ -52,25 +46,11 @@ export function QualifyingHeader({ controls, gpTitle, sessionType, segment, sess
   const segmentChips = segment.segment.includes('SS') ? SS_SEGMENT_CHIPS : Q_SEGMENT_CHIPS;
 
   return (
-    <header
-      style={{
-        position: 'relative',
-        flex: 'none',
-        display: 'grid',
-        gridTemplateColumns: '1fr auto 1fr',
-        alignItems: 'center',
-        gap: 22,
-        background: 'var(--bg-panel)',
-        border: '1px solid var(--bg-panel-border)',
-        borderRadius: 'var(--radius-lg)',
-        padding: '11px 18px',
-        boxShadow: 'var(--shadow-panel)',
-      }}
-    >
+    <header className={layout.header}>
       {/* LEFT: nav + GP title */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 13, minWidth: 0 }}>
-        <NavTabs active={controls.view} onNavigate={controls.onNavigate} disabled={controls.navDisabled} />
-        <div style={{ minWidth: 0 }}>
+      <div className={layout.heading}>
+        <NavTabs controls={controls} />
+        <div className={layout.title}>
           <div style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 16, letterSpacing: '0.02em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             {gpTitle}
           </div>
@@ -81,7 +61,7 @@ export function QualifyingHeader({ controls, gpTitle, sessionType, segment, sess
       </div>
 
       {/* CENTER: segment indicator(Q1/Q2/Q3, 실값 — 비인터랙티브) + clock + segInfo */}
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, minWidth: 300 }}>
+      <div className={layout.clock}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div
             role="group"
@@ -118,7 +98,7 @@ export function QualifyingHeader({ controls, gpTitle, sessionType, segment, sess
       </div>
 
       {/* RIGHT: version chip(실값, 비토글) + weather 요약 + status pill */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 14 }}>
+      <div className={layout.info}>
         <div style={{ display: 'flex', alignItems: 'center', padding: '6px 11px', borderRadius: 'var(--radius-md)', background: 'rgba(0,229,255,.1)', border: '1px solid rgba(0,229,255,.3)' }}>
           <span style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 12, letterSpacing: '.04em', color: 'var(--accent)' }}>{is2026 ? 'F1 26' : 'F1 25'}</span>
         </div>
@@ -133,7 +113,7 @@ export function QualifyingHeader({ controls, gpTitle, sessionType, segment, sess
             <WeatherIcon weather={weather.weather} />
           </div>
         </div>
-        <div style={{ width: 1, height: 32, background: 'var(--bg-panel-border)' }} />
+        <div className={layout.divider} style={{ width: 1, height: 32, background: 'var(--bg-panel-border)' }} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 12px', borderRadius: 'var(--radius-md)', background: 'rgba(14,14,15,.55)', border: `1px solid color-mix(in srgb, ${statusColor} 38%, transparent)` }}>
           <span style={{ width: 9, height: 9, borderRadius: '50%', background: statusColor, boxShadow: `0 0 12px ${statusColor}` }} />
           <span style={{ fontFamily: 'var(--font-racing)', fontWeight: 700, fontSize: 12.5, letterSpacing: '0.1em', color: statusColor }}>{status.label}</span>

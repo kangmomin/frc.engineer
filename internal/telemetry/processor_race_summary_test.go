@@ -4,7 +4,9 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
+	"time"
 
 	"frc.engineer/internal/dto"
 	"frc.engineer/internal/packets"
@@ -250,5 +252,58 @@ func TestRaceSummaryTimelineResetsPerSession(t *testing.T) {
 	p.saveRaceSummaryForEvent(3002, "SEND")
 	if len(savedTimeline) != 0 {
 		t.Fatalf("saved timeline len = %d, want 0 after session reset", len(savedTimeline))
+	}
+}
+
+func TestOrderedWriterDrainsAndRetriesFinalBeforeShutdown(t *testing.T) {
+	logger := testLogger()
+	p := NewProcessor(udp.NewParser(logger), websocket.NewHub(8, logger), 0, logger, nil)
+	p.SetCheckpointSaves(true)
+	p.SetRaceSummaryRecording(true)
+	sh := &packets.PacketSessionHistoryData{CarIdx: 0, NumLaps: 1}
+	sh.Header.SessionUID = 99
+	sh.LapHistoryData[0].LapTimeInMS = 90000
+	p.PitwallManager().UpdateSessionHistory(sh)
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var written []string
+	p.SetRaceSummaryWriter(func(uid uint64, _ RaceSummaryCounts, _ []dto.RaceControlNotification, _ *dto.PitwallState, detail *dto.RaceDetailInput) func() error {
+		return func() error {
+			written = append(written, detail.FinalizeTrigger)
+			switch len(written) {
+			case 1:
+				close(started)
+				<-release
+			case 3:
+				return errTestSave
+			}
+			return nil
+		}
+	})
+	drain := p.startSummaryWriter()
+	queued := make(chan struct{})
+	go func() {
+		defer close(queued)
+		for _, event := range []string{"RCWN", "CHQF", "SEND"} {
+			p.saveRaceSummaryForEvent(99, event)
+		}
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("writer did not start")
+	}
+	select {
+	case <-queued:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("packet processing waited on disk")
+	}
+	close(release)
+	drain()
+	p.flushOnShutdown()
+	if !slices.Equal(written, []string{"RCWN", "CHQF", "SEND", "SEND"}) || p.finalSavePending != "" || !p.raceSummarySaved {
+		t.Fatalf("write order / shutdown retry = %v", written)
 	}
 }

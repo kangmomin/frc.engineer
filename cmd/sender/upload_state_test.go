@@ -55,6 +55,11 @@ func TestSweepAdvancesPastPermanentRejectionsAfterRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	u := newUploadState(dir, logger)
+	for i := 0; i <= sweepMaxPerRun; i++ {
+		if err := u.writeSidecarDurable(fmt.Sprintf("capture_%03d", i), &uploadSidecar{Owner: ownerFor(server.URL, "test", "")}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	u.sweep(ctx, server.URL, "test", rs.Load)
 	sc, err := u.readSidecar("capture_020")
 	if err != nil || sc == nil || sc.RejectedAt == "" || sc.SealedAt == "" || sc.UploadedAt != "" {
@@ -281,6 +286,12 @@ func TestSweepDefersCheckpointRefreshedDuringEarlierUpload(t *testing.T) {
 		json.NewEncoder(w).Encode(uploadResult{RaceID: "platform-" + req.SourceRaceID})
 	}))
 	defer server.Close()
+	for _, id := range []string{firstID, lastID, checkpointID} {
+		if err := u.writeSidecarDurable(id, &uploadSidecar{Owner: ownerFor(server.URL, "test", "")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u.bindings.bind(t.Context(), ownerFor(server.URL, "test", ""))
 	u.sweep(context.Background(), server.URL, "test", rs.Load)
 	if len(received) != 2 {
 		t.Fatalf("sweep must defer the refreshed checkpoint and continue: %d uploads", len(received))
@@ -288,7 +299,7 @@ func TestSweepDefersCheckpointRefreshedDuringEarlierUpload(t *testing.T) {
 	if first, last := <-received, <-received; first != firstID || last != lastID {
 		t.Fatalf("uploaded unexpected candidates: %q, %q", first, last)
 	}
-	if sc, err := u.readSidecar(checkpointID); err != nil || sc != nil {
+	if sc, err := u.readSidecar(checkpointID); err != nil || sc == nil || sc.SealedAt != "" {
 		t.Fatalf("live checkpoint must remain unsealed: %+v, error = %v", sc, err)
 	}
 }
@@ -594,6 +605,30 @@ func TestSummaryFinishPositionRequiresSettledPlayerResult(t *testing.T) {
 			}
 			if ok && pos != 8 {
 				t.Fatalf("status %d: position = %d, want 8", tc.status, pos)
+			}
+		})
+	}
+}
+
+func TestPersistSnapshotRetriesOnlyUncommittedTerminalWrites(t *testing.T) {
+	for _, tt := range []struct {
+		trigger, durable string
+		attempts         int
+	}{
+		{"SEND", "", 2}, {"session-switch", "", 2}, {"shutdown", "", 2},
+		{"idle-timeout", "", 1}, {"CHQF", "", 1}, {"SEND", "held", 1},
+	} {
+		t.Run(tt.trigger+"-"+tt.durable, func(t *testing.T) {
+			calls := 0
+			id, err := persistSnapshot(tt.trigger, func() (string, error) {
+				calls++
+				if calls == 1 {
+					return tt.durable, io.ErrShortWrite
+				}
+				return "recovered", nil
+			})
+			if calls != tt.attempts || (calls == 1 && (id != tt.durable || err == nil)) || (calls == 2 && (id != "recovered" || err != nil)) {
+				t.Fatalf("calls=%d id=%q err=%v", calls, id, err)
 			}
 		})
 	}

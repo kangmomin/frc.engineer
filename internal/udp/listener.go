@@ -66,6 +66,12 @@ func newListener(bufferSize int, logger *slog.Logger) *Listener {
 
 // Rebind rebinds the listener to a new port without stopping packet processing.
 func (l *Listener) Rebind(port int) error {
+	return l.RebindAndCommit(port, nil)
+}
+
+// RebindAndCommit reserves the new port before committing settings. The old
+// socket remains active if validation, binding or persistence fails.
+func (l *Listener) RebindAndCommit(port int, commit func() error) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
@@ -81,6 +87,12 @@ func (l *Listener) Rebind(port int) error {
 		l.logger.Warn("failed to set UDP read buffer on rebind", "error", err)
 	}
 
+	if commit != nil {
+		if err := commit(); err != nil {
+			_ = newConn.Close()
+			return err
+		}
+	}
 	oldConn := l.conn
 	l.conn = newConn
 	if oldConn == nil {

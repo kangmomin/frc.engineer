@@ -33,6 +33,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check production Go toolchains against go.mod
+        run: |
+          version=$(awk '$1 == "go" { print $2 }' go.mod)
+          for file in cmd/{platform,signaling}/Dockerfile; do
+            grep -Fx "FROM golang:${version}-alpine AS builder" "$file" || {
+              echo "::error file=$file::Use Go $version from go.mod for production builds"
+              exit 1
+            }
+          done
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
@@ -111,8 +121,8 @@ jobs:
         env:
           CHROME_BIN: /usr/bin/google-chrome
 
-      - name: Strategy collection browser regressions
-        run: node scripts/test-webrtc.mjs /src/hub/screens/strategy.browser.tsx
+      - name: PitHub strategy, wallet, market, setups, updates and analysis in Chrome
+        run: node scripts/test-webrtc.mjs /src/hub/screens/strategy.browser.tsx /src/hub/screens/economy.browser.tsx /src/hub/screens/updateLogs.browser.tsx /src/hub/screens/analysis.browser.tsx
         working-directory: web
         env:
           CHROME_BIN: /usr/bin/google-chrome
@@ -222,7 +232,10 @@ jobs:
       - name: Package Windows installer without publishing
         run: npm run dist:win:unsigned -- --publish never
         working-directory: apps/setup-manager
-      - name: Native Electron packaged renderer and quit
+      - name: Validate update hashes, block map, application files, Sender and strategy resources
+        run: npm run verify:win
+        working-directory: apps/setup-manager
+      - name: Native Electron packaged renderer, bundled Sender and quit
         run: node scripts/smoke-electron.cjs release/win-unpacked/resources/app.asar
         working-directory: apps/setup-manager
       # 125MB/run × 90일 보관은 Actions 스토리지 쿼터를 초과하므로 릴리스 태그 push에서만 짧게 보관한다.

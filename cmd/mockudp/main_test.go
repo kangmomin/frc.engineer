@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"errors"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -33,7 +36,7 @@ func TestScanRecordingMeta(t *testing.T) {
 	buf.Write(makePacket(30, 2025, PacketIDMotion, 130.0, 0, 0))
 	buf.Write(makePacket(30, 2025, PacketIDMotion, 220.5, 0, 0))
 
-	m := scanRecordingMeta(&buf) // bytes.Buffer는 non-seeker → CopyN fallback 경로
+	m := scanRecordingMeta(&buf)
 	if m.sessionType != "Race" {
 		t.Fatalf("sessionType = %q, want Race", m.sessionType)
 	}
@@ -173,12 +176,16 @@ func TestCollectTestSetScenariosMergesCaptures(t *testing.T) {
 	if len(e.paths) != 2 {
 		t.Fatalf("len(paths) = %d, want 2", len(e.paths))
 	}
-	data, err := e.loadData()
+	source, err := e.open()
 	if err != nil {
-		t.Fatalf("loadData: %v", err)
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(source)
+	if err = errors.Join(err, source.Close()); err != nil {
+		t.Fatal(err)
 	}
 	if string(data) != "MAINTAIL" {
-		t.Fatalf("loadData = %q, want MAINTAIL (main→tail 순서)", string(data))
+		t.Fatalf("data = %q, want MAINTAIL (main→tail 순서)", string(data))
 	}
 
 	// 동일 seen 맵으로 같은 이름 시나리오가 다른 루트에 있어도 중복 추가되지 않음
@@ -188,54 +195,102 @@ func TestCollectTestSetScenariosMergesCaptures(t *testing.T) {
 	}
 }
 
-func TestCleanupSmallRecordingsRemovesSmallFiles(t *testing.T) {
-	tmp := t.TempDir()
+func TestRecordingMenuNeverDeletesCaptures(t *testing.T) {
+	t.Chdir(t.TempDir())
+	paths := []string{"recordings/small.bin", "cmd/mockudp/recordings/short.bin", "data/packets/part/raw.bin", "recordings/raw.bin", "recordings/session/tail.bin", "test-sets/demo/tail/raw.bin"}
+	for _, name := range paths {
+		if err := os.MkdirAll(filepath.Dir(name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte{1}, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := listRecordings(); len(got) < 4 {
+		t.Fatalf("short recordings hidden: %v", got)
+	}
+	var preview bytes.Buffer
+	if err := cleanupStandalone([]string{"recordings"}, false, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(preview.Bytes(), []byte("small.bin")) || bytes.Contains(preview.Bytes(), []byte("raw.bin")) {
+		t.Fatal(preview.String())
+	}
+	for _, name := range paths {
+		if _, err := os.Stat(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanupStandalone([]string{"recordings"}, true, &preview); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(paths[0]); !os.IsNotExist(err) {
+		t.Fatal("confirmed cleanup skipped standalone file")
+	}
+	for _, name := range paths[1:] {
+		if _, err := os.Stat(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
-	recordingsRoot := filepath.Join(tmp, "recordings")
-	packetRoot := filepath.Join(tmp, "data", "packets")
-	if err := os.MkdirAll(recordingsRoot, 0o755); err != nil {
-		t.Fatalf("mkdir recordings: %v", err)
+func TestStreamingReplayPreservesPacketBoundariesAndSource(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "main.bin"), filepath.Join(dir, "tail.bin")
+	first := makePacket(125, 2026, PacketIDSession, 1, 10, 7)
+	second := makePacket(400, 2026, PacketIDCarTelemetry, 1.1, 0, 0)
+	joined := append(append([]byte(nil), first...), second...)
+	// Even the length prefix can cross a source-file boundary.
+	for name, payload := range map[string][]byte{a: joined[:len(first)+2], b: joined[len(first)+2:]} {
+		if err := os.WriteFile(name, payload, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.MkdirAll(filepath.Join(packetRoot, "small"), 0o755); err != nil {
-		t.Fatalf("mkdir packets/small: %v", err)
+	rec := recordingEntry{name: "local", paths: []string{a, b}}
+	var output bytes.Buffer
+	if err := runReplay(t.Context(), &output, rec, 1000, false); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(packetRoot, "large"), 0o755); err != nil {
-		t.Fatalf("mkdir packets/large: %v", err)
+	if !bytes.Equal(output.Bytes(), append(first[4:], second[4:]...)) {
+		t.Fatal("unexpected packet order or payload")
 	}
+	f, err := rec.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	appendFile, err := os.OpenFile(b, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = appendFile.Write(first)
+	if err = errors.Join(err, appendFile.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := io.ReadAll(f); err != nil || !bytes.Equal(data, joined) {
+		t.Fatal("included bytes added after starting playback", err)
+	}
+}
 
-	smallRecording := filepath.Join(recordingsRoot, "small.bin")
-	largeRecording := filepath.Join(recordingsRoot, "large.bin")
-	smallPacket := filepath.Join(packetRoot, "small", "raw.bin")
-	largePacket := filepath.Join(packetRoot, "large", "raw.bin")
-
-	if err := os.WriteFile(smallRecording, make([]byte, 10), 0o644); err != nil {
-		t.Fatalf("write small recording: %v", err)
+func TestStreamingReplayRejectsBrokenCaptureAndCancels(t *testing.T) {
+	first := makePacket(48, 2026, PacketIDSession, 1, 10, 7)
+	for _, raw := range [][]byte{nil, {0, 0, 0, 0}, {0, 0, 1, 0}, first[:3], first[:4], first[:len(first)-1]} {
+		if err := replayFromReader(t.Context(), io.Discard, bytes.NewReader(raw), 1); err == nil {
+			t.Fatalf("accepted broken recording of %d bytes", len(raw))
+		}
 	}
-	if err := os.WriteFile(largeRecording, make([]byte, 40), 0o644); err != nil {
-		t.Fatalf("write large recording: %v", err)
+	file := filepath.Join(t.TempDir(), "capture.bin")
+	if err := os.WriteFile(file, first, 0600); err != nil {
+		t.Fatal(err)
 	}
-	if err := os.WriteFile(smallPacket, make([]byte, 10), 0o644); err != nil {
-		t.Fatalf("write small packet: %v", err)
+	var out bytes.Buffer
+	rec := recordingEntry{paths: []string{file, file + ".missing"}}
+	if err := runReplay(t.Context(), &out, rec, 1, false); !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
+		t.Fatalf("missing tail: %d bytes sent, error %v", out.Len(), err)
 	}
-	if err := os.WriteFile(largePacket, make([]byte, 40), 0o644); err != nil {
-		t.Fatalf("write large packet: %v", err)
-	}
-
-	summary := cleanupSmallRecordings([]string{recordingsRoot}, []string{packetRoot}, 30)
-	if summary.deletedCount != 2 {
-		t.Fatalf("deletedCount = %d, want 2", summary.deletedCount)
-	}
-
-	if _, err := os.Stat(smallRecording); !os.IsNotExist(err) {
-		t.Fatalf("small recording still exists: %v", err)
-	}
-	if _, err := os.Stat(smallPacket); !os.IsNotExist(err) {
-		t.Fatalf("small packet still exists: %v", err)
-	}
-	if _, err := os.Stat(largeRecording); err != nil {
-		t.Fatalf("large recording missing: %v", err)
-	}
-	if _, err := os.Stat(largePacket); err != nil {
-		t.Fatalf("large packet missing: %v", err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := replayFromReader(ctx, &out, bytes.NewReader(first), 1); !errors.Is(err, context.Canceled) || out.Len() != 0 {
+		t.Fatal("cancelled playback sent a packet", err)
 	}
 }

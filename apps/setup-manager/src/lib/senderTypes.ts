@@ -39,6 +39,7 @@ export interface SenderStatus {
   invite?: SenderInvite;
   peers?: SenderPeer[];
   paired?: boolean;
+  configError?: string;
   // null/부재 = UDP 수신 중, 객체 = 포트 점유로 바인드 대기 중(sender가 3초마다 자동 재시도)
   udpBindError?: SenderUdpBindError | null;
 }

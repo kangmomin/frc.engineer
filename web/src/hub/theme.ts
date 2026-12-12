@@ -57,25 +57,29 @@ export function buildTheme(accent: string, mode: ThemeMode = 'light'): HubTheme 
     ? {
         bg: '#0b0d12', rail: '#0e1016', panel: '#12141b', panel2: '#171c25', inset: '#0f1219',
         line: '#232935', linesoft: '#171c25', line2: '#2a313d',
-        t1: '#e6e8ee', t2: '#8a91a0', t3: '#5c6473',
+        t1: '#e6e8ee', t2: '#b5bbc7', t3: '#929aaa',
         ok: '#5fd08a', warn: '#d0a748', warnSoft: 'rgba(208,167,72,.10)', warnBorder: '#4a4029',
         sbest: '#b98bff', purple: '#b98bff', green: '#5fd08a', yellow: '#e8c760', normal: '#e6e8ee',
         banner: 'linear-gradient(100deg,#14171f 0%,#101319 60%,#0e1016 100%)',
-        barbase: '#333b48', tyreRed: '#e0533d', tyreHard: '#d6dae2', navMuted: '#464d5a', navHoverBg: 'rgba(255,255,255,.035)',
+        barbase: '#333b48', tyreRed: '#e0533d', tyreHard: '#d6dae2', navMuted: '#929aaa', navHoverBg: 'rgba(255,255,255,.035)',
       }
     : {
         bg: '#edeff2', rail: '#ffffff', panel: '#ffffff', panel2: '#f4f5f7', inset: '#f7f8fa',
         line: '#e4e7eb', linesoft: '#eef0f3', line2: '#d3d7dd',
-        t1: '#1a1d24', t2: '#565b66', t3: '#878d97',
-        ok: '#1a9e57', warn: '#b7791f', warnSoft: 'rgba(183,121,31,.10)', warnBorder: '#e0cfa2',
-        sbest: '#7c3aed', purple: '#7c3aed', green: '#1a9e57', yellow: '#b7791f', normal: '#1a1d24',
+        t1: '#1a1d24', t2: '#565b66', t3: '#626975',
+        ok: '#146d3a', warn: '#80510c', warnSoft: 'rgba(183,121,31,.10)', warnBorder: '#e0cfa2',
+        sbest: '#7c3aed', purple: '#7c3aed', green: '#146d3a', yellow: '#80510c', normal: '#1a1d24',
         banner: 'linear-gradient(100deg,#ffffff 0%,#f7f8fa 60%,#f3f4f6 100%)',
-        barbase: '#d8dbe1', tyreRed: '#c8392b', tyreHard: '#4a4f59', navMuted: '#aeb4bd', navHoverBg: 'rgba(0,0,0,.04)',
+        barbase: '#d8dbe1', tyreRed: '#c8392b', tyreHard: '#4a4f59', navMuted: '#626975', navHoverBg: 'rgba(0,0,0,.04)',
       };
 
   const acc = ACC;
-  const onAcc = lum(ACC) > 0.42 ? '#17130a' : '#ffffff';
-  const accInk = dark ? ACC : darken(ACC, 0.66);
+  const onAcc = lum(ACC) > 0.19 ? '#110e08' : '#ffffff';
+  // Use a separate ink for small labels on tinted panels. Preserve the
+  // original accent for navigation rails, selection marks and button fills.
+  const accInk = dark
+    ? '#' + hx(ACC).map((channel) => Math.round(channel + (255 - channel) * .25).toString(16).padStart(2, '0')).join('')
+    : darken(ACC, .53);
   const accSoft = rgba(ACC, dark ? 0.11 : 0.13);
   const accBorder = rgba(ACC, dark ? 0.34 : 0.42);
 
@@ -83,9 +87,9 @@ export function buildTheme(accent: string, mode: ThemeMode = 'light'): HubTheme 
     ...base,
     acc, onAcc, accInk, accSoft, accBorder,
     okSoft: rgba(base.ok, 0.12),
-    negRed: dark ? '#c98a7a' : '#b5533f',
+    negRed: dark ? '#c98a7a' : '#973728',
     topInk: dark ? '#cdd2db' : '#3a3f49',
-    wetInk: dark ? '#3fb6c9' : '#2f8aa0',
+    wetInk: dark ? '#3fb6c9' : '#246b7b',
     compHard: dark ? '#d6dae2' : '#c8ccd4',
     // Lightness is monotone so the order survives colour-vision deficiency, and
     // the worst step has the most contrast against the panel in either mode.

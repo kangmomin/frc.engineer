@@ -1,447 +1,191 @@
-import { useMemo, useState, type CSSProperties } from "react";
-
+import { useEffect, useRef, useState } from 'react';
 import {
-  SETUP_FIELDS,
-  SETUP_FIELD_DEFS,
-  SETUP_META,
-  TRACKS,
-  type SetupKey,
-  getDbKey,
-  getSetupFeel,
-  getSetupTags,
-  getTrackCatalog,
-} from "./catalog";
-
-type WeatherMode = "dry" | "rain" | null;
+  SETUP_FIELDS, SETUP_FIELD_DEFS, SETUP_META, TEAM_PROFILES, TRACKS,
+  getCompatibilityScore, getDbKey, getSetupFeel, getSetupTags, getTrackCatalog, getTrackOption,
+  type SetupKey, type SetupValues, type TrackGuide,
+} from './catalog';
+import styles from './F1SetupManager.module.css';
 
 interface F1SetupManagerProps {
   onBack?: () => void;
+  initialTrack?: string;
 }
 
-function MetricBar({ value, min, max }: { value: number; min: number; max: number }) {
-  const percent = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
-  const color = percent < 33 ? "#60a5fa" : percent < 66 ? "#f59e0b" : "#ef4444";
-
+function TrackNotes({ guide }: { guide: TrackGuide }) {
   return (
-    <div style={{ height: 4, borderRadius: 999, background: "rgba(255,255,255,0.08)", overflow: "hidden" }}>
-      <div style={{ width: `${percent}%`, height: "100%", borderRadius: 999, background: color }} />
-    </div>
+    <section className={styles.notes} aria-label="Circuit notes">
+      <h2>Weekend notes</h2>
+      <p>{guide.notes}</p>
+      <dl>
+        <div><dt>Tyre life · 50% race</dt><dd>Soft {guide.softLife} · Medium {guide.medLife} · Hard {guide.hardLife}</dd></div>
+        <div><dt>Pit window · 50% race</dt><dd>{guide.pitWindow50}</dd></div>
+        <div><dt>Strategy</dt><dd>{guide.strategy}</dd></div>
+        <div><dt>Quali fuel</dt><dd>{guide.qualiFuel || 'Unavailable'}</dd></div>
+        <div><dt>ERS trigger</dt><dd>{guide.ersEnable || 'Unavailable'}</dd></div>
+      </dl>
+    </section>
   );
 }
 
-function TrackBadge({ badge }: { badge: string }) {
+function Values({ setup, reference, label, other }: {
+  setup: SetupValues;
+  reference?: SetupValues;
+  label: string;
+  other?: string;
+}) {
   return (
-    <span
-      style={{
-        width: 28,
-        height: 28,
-        borderRadius: 999,
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        background: "rgba(0,229,255,0.08)",
-        color: "#00e5ff",
-        fontSize: 11,
-        fontWeight: 700,
-        letterSpacing: 0.4,
-        flexShrink: 0,
-      }}
-    >
-      {badge}
-    </span>
+    <table className={styles.values} aria-label="Setup values">
+      <thead>
+        <tr><th scope="col">Setting</th><th scope="col">{label}</th>{reference && <th scope="col">{other}</th>}</tr>
+      </thead>
+      <tbody>
+        {SETUP_FIELDS.map(({ k, l }) => {
+          const { min, max } = SETUP_FIELD_DEFS[k];
+          const percent = Math.max(0, Math.min(100, ((setup[k] - min) / (max - min)) * 100));
+          const different = reference && reference[k] !== setup[k];
+          return (
+            <tr key={k}>
+              <th scope="row">{l}</th>
+              <td>
+                <div className={styles.number}>
+                  {!reference && <span aria-hidden="true" className={styles.meter}><i style={{ width: `${percent}%` }} /></span>}
+                  {setup[k]}
+                </div>
+              </td>
+              {reference && <td className={different ? styles.difference : undefined}>{reference[k]}</td>}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 
-export function F1SetupManager({ onBack }: F1SetupManagerProps) {
-  const [track, setTrack] = useState<string | null>(null);
-  const [weather, setWeather] = useState<WeatherMode>(null);
-  const [group, setGroup] = useState("all");
-  const [selectedKey, setSelectedKey] = useState<SetupKey | null>(null);
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const catalog = useMemo(() => getTrackCatalog(track), [track]);
-  const selectedMeta = useMemo(
-    () => SETUP_META.find((meta) => meta.key === selectedKey) ?? null,
-    [selectedKey],
-  );
-  const selectedSetup = selectedMeta ? catalog?.[getDbKey(selectedMeta)] : null;
+const groups = ['All', 'Istvan Puki', 'Brendon Leigh'];
 
-  const visibleMeta = useMemo(() => {
-    if (!weather) {
-      return [];
-    }
+export function F1SetupManager({ onBack, initialTrack }: F1SetupManagerProps) {
+  const back = useRef<HTMLButtonElement>(null);
+  const [track, setTrack] = useState(() => getTrackOption(initialTrack)?.name ?? TRACKS[0].name);
+  const [wet, setWet] = useState(false);
+  const [group, setGroup] = useState(groups[0]);
+  const [teamName, setTeamName] = useState('');
+  const [key, setKey] = useState<SetupKey>();
+  const [comparison, setComparison] = useState('');
+  const catalog = getTrackCatalog(track);
+  const team = TEAM_PROFILES.find(profile => profile.name === teamName);
 
-    return SETUP_META.filter((meta) => {
-      const matchesWeather = weather === "rain" ? meta.rain : !meta.rain;
-      const matchesGroup = group === "all" || meta.group === group;
-      return matchesWeather && matchesGroup;
-    });
-  }, [group, weather]);
+  useEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
 
-  const resetAfterTrack = (nextTrack: string) => {
-    setTrack(nextTrack);
-    setWeather(null);
-    setGroup("all");
-    setSelectedKey(null);
-    setExpanded({});
+  // The general wet presets are aliases. List the original only once.
+  const available = SETUP_META.filter(meta => !meta.dbKey && meta.rain === wet && catalog?.[getDbKey(meta)]);
+  const visible = available.filter(meta => group === groups[0] || meta.group === group);
+  const selected = visible.find(meta => meta.key === key) ?? visible[0];
+  const compare = available.find(meta => meta.key === comparison && meta !== selected);
+  const current = selected && catalog?.[getDbKey(selected)];
+  const reference = compare && catalog?.[getDbKey(compare)];
+  const choose = (next: SetupKey) => {
+    if (next === comparison) setComparison(selected?.key ?? '');
+    setKey(next);
   };
 
-  const resetAfterWeather = (nextWeather: Exclude<WeatherMode, null>) => {
-    setWeather(nextWeather);
-    setGroup("all");
-    setSelectedKey(null);
-    setExpanded({});
-  };
-
   return (
-    <div
-      style={{
-        minHeight: "100vh",
-        background: "#0b1020",
-        color: "#e2e8f0",
-        fontFamily: "'Inter', sans-serif",
-        paddingBottom: 48,
-      }}
-    >
-      <div
-        style={{
-          padding: "16px 18px",
-          borderBottom: "1px solid rgba(255,255,255,0.08)",
-          background: "rgba(10, 15, 30, 0.92)",
-          backdropFilter: "blur(16px)",
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-        }}
-      >
-        {onBack ? (
-          <button
-            onClick={onBack}
-            style={{
-              border: "1px solid rgba(255,255,255,0.14)",
-              background: "transparent",
-              color: "#94a3b8",
-              borderRadius: 999,
-              padding: "6px 12px",
-              fontSize: 12,
-              cursor: "pointer",
-            }}
-          >
-            Back
-          </button>
-        ) : null}
-        <div>
-          <div style={{ fontSize: 16, fontWeight: 700 }}>F1 25 Setup Manager</div>
-          <div style={{ fontSize: 11, color: "#64748b" }}>Shared setup catalog / AI removed</div>
+    <main className={styles.root} onKeyDown={event => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) onBack?.();
+    }}>
+      <header className={styles.top}>
+        <div className={styles.row}>
+          {onBack && <button type="button" ref={back} onClick={onBack}>← Back</button>}
+          <h1>Setup Manager</h1>
+          <span className={styles.edition}>F1 25</span>
+        </div>
+      </header>
+      <div className={styles.body}>
+        <div className={styles.filters}>
+          <label>Track
+            <select value={track} onChange={event => setTrack(event.target.value)}>
+              {TRACKS.map(item => (
+                <option key={item.name} value={item.name}>R{item.round} · {item.name}{item.sprint ? ' · Sprint' : ''}</option>
+              ))}
+            </select>
+          </label>
+          <fieldset>
+            <legend>Conditions</legend>
+            <div className={styles.weather}>
+              {['Dry', 'Wet'].map((title, i) => (
+                <button key={title} type="button" aria-pressed={wet === Boolean(i)} onClick={() => {
+                  if (wet === Boolean(i)) return;
+                  setWet(Boolean(i));
+                  setGroup(groups[0]);
+                  setComparison('');
+                  setKey(undefined);
+                }}>{title}</button>
+              ))}
+            </div>
+          </fieldset>
+          <label>Team
+            <select value={teamName} onChange={event => setTeamName(event.target.value)}>
+              <option value="">Any team</option>
+              {TEAM_PROFILES.map(profile => <option key={profile.name}>{profile.name}</option>)}
+            </select>
+          </label>
+        </div>
+
+        <div className={styles.layout}>
+          <section className={styles.options} aria-label="Available setups">
+            <div className={styles.sources}>
+              <label>Source
+                <select value={group} onChange={event => { setGroup(event.target.value); setComparison(''); }}>
+                  {groups.map(name => <option key={name}>{name}</option>)}
+                </select>
+              </label>
+              {selected && (
+                <label className={styles.compact}>Setup
+                  <select value={selected.key} onChange={event => choose(event.target.value as SetupKey)}>
+                    {visible.map(meta => <option key={meta.key} value={meta.key}>{meta.label}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+            <div className={styles.list}>
+              {visible.map(meta => (
+                <button type="button" key={meta.key} aria-pressed={selected === meta} onClick={() => choose(meta.key)}>
+                  <strong>{meta.label}</strong><span>{meta.desc}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+
+          {selected && current ? (
+            <article className={styles.detail} aria-label="Selected setup">
+              <div className={styles.title}>
+                <div aria-live="polite">
+                  <p>{track} · {wet ? 'Wet' : 'Dry'} · {selected.who}</p>
+                  <h2>{selected.label}</h2>
+                </div>
+                <label>Compare with
+                  <select value={compare?.key ?? ''} onChange={event => setComparison(event.target.value)}>
+                    <option value="">None</option>
+                    {available.filter(meta => meta !== selected).map(meta => (
+                      <option key={meta.key} value={meta.key}>{meta.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p>{getSetupFeel(current)}</p>
+              {current.note && <p>{current.note}</p>}
+              <p className={styles.tags}>{getSetupTags(current).map(tag => tag.label).join(' · ')}</p>
+              {team && (
+                <p className={styles.fit}>
+                  {team.name} · Estimated fit {getCompatibilityScore(current, team)}/100
+                  {reference && ` · ${compare?.label} ${getCompatibilityScore(reference, team)}/100`}
+                </p>
+              )}
+              <Values setup={current} reference={reference} label={selected.label} other={compare?.label} />
+            </article>
+          ) : <p role="status">No setups match these filters. Try another source or track.</p>}
+          {catalog && <TrackNotes guide={catalog.track} />}
         </div>
       </div>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: 14 }}>
-        <section style={panelStyle}>
-          <div style={panelHeaderStyle}>1. Track</div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            {TRACKS.map((item) => {
-              const active = track === item.name;
-              return (
-                <button
-                  key={item.name}
-                  onClick={() => resetAfterTrack(item.name)}
-                  style={{
-                    ...cardButtonStyle,
-                    borderColor: active ? "#00e5ff" : "rgba(255,255,255,0.08)",
-                    background: active ? "rgba(0,229,255,0.08)" : "rgba(255,255,255,0.03)",
-                  }}
-                >
-                  <TrackBadge badge={item.badge} />
-                  <div style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
-                    <div style={{ fontSize: 13, fontWeight: 700, color: active ? "#00e5ff" : "#e2e8f0" }}>
-                      {item.name}
-                      {item.sprint ? " S" : ""}
-                    </div>
-                    <div style={{ fontSize: 10, color: "#64748b" }}>Round {item.round}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {track ? (
-          <section style={panelStyle}>
-            <div style={panelHeaderStyle}>2. Weather</div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-              {[
-                { key: "dry" as const, title: "Dry", detail: "Race and quali baselines" },
-                { key: "rain" as const, title: "Wet", detail: "Intermediate and full wet" },
-              ].map((item) => {
-                const active = weather === item.key;
-                return (
-                  <button
-                    key={item.key}
-                    onClick={() => resetAfterWeather(item.key)}
-                    style={{
-                      ...cardButtonStyle,
-                      minHeight: 88,
-                      alignItems: "flex-start",
-                      flexDirection: "column",
-                      borderColor: active ? "#22c55e" : "rgba(255,255,255,0.08)",
-                      background: active ? "rgba(34,197,94,0.08)" : "rgba(255,255,255,0.03)",
-                    }}
-                  >
-                    <div style={{ fontSize: 16, fontWeight: 700, color: active ? "#22c55e" : "#e2e8f0" }}>{item.title}</div>
-                    <div style={{ fontSize: 11, color: "#64748b" }}>{item.detail}</div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-
-        {weather && catalog ? (
-          <section style={panelStyle}>
-            <div style={panelHeaderStyle}>3. Setup</div>
-            <div style={{ marginBottom: 12, padding: 10, borderRadius: 12, background: "rgba(255,255,255,0.03)" }}>
-              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 4 }}>{catalog.track.notes}</div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {[
-                  `Soft ${catalog.track.softLife}`,
-                  `Medium ${catalog.track.medLife}`,
-                  `Hard ${catalog.track.hardLife}`,
-                  catalog.track.pitWindow50,
-                  catalog.track.strategy,
-                ].map((item) => (
-                  <span
-                    key={item}
-                    style={{
-                      fontSize: 10,
-                      padding: "3px 8px",
-                      borderRadius: 999,
-                      background: "rgba(0,229,255,0.08)",
-                      color: "#bae6fd",
-                    }}
-                  >
-                    {item}
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            {weather === "dry" ? (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
-                {[
-                  { key: "all", label: "All" },
-                  { key: "Istvan Puki", label: "Puki" },
-                  { key: "Brendon Leigh", label: "BL" },
-                ].map((item) => (
-                  <button
-                    key={item.key}
-                    onClick={() => setGroup(item.key)}
-                    style={{
-                      padding: "5px 12px",
-                      borderRadius: 999,
-                      border: `1px solid ${group === item.key ? "#00e5ff" : "rgba(255,255,255,0.1)"}`,
-                      background: group === item.key ? "#00e5ff" : "transparent",
-                      color: group === item.key ? "#08101f" : "#94a3b8",
-                      fontSize: 11,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            ) : null}
-
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {visibleMeta.map((meta) => {
-                const setup = catalog[getDbKey(meta)];
-                if (!setup) {
-                  return null;
-                }
-
-                const isSelected = selectedMeta?.key === meta.key;
-                const isExpanded = Boolean(expanded[meta.key]);
-                const tags = getSetupTags(setup);
-
-                return (
-                  <div
-                    key={meta.key}
-                    style={{
-                      borderRadius: 12,
-                      border: `1px solid ${isSelected ? meta.color : "rgba(255,255,255,0.08)"}`,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        padding: 12,
-                        display: "flex",
-                        gap: 12,
-                        alignItems: "flex-start",
-                        background: "rgba(255,255,255,0.03)",
-                      }}
-                    >
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-                          <span style={{ width: 8, height: 8, borderRadius: 999, background: meta.color, flexShrink: 0 }} />
-                          <span style={{ fontSize: 13, fontWeight: 700, color: isSelected ? meta.color : "#e2e8f0" }}>{meta.label}</span>
-                          <span style={{ fontSize: 10, color: "#64748b" }}>{meta.who}</span>
-                        </div>
-                        <div style={{ fontSize: 11, color: "#94a3b8", marginBottom: 6 }}>{getSetupFeel(setup)}</div>
-                        <div style={{ display: "flex", flexWrap: "wrap", gap: 5 }}>
-                          {tags.map((tag) => (
-                            <span
-                              key={tag.label}
-                              style={{
-                                padding: "2px 7px",
-                                borderRadius: 999,
-                                background: `${tag.color}18`,
-                                color: tag.color,
-                                fontSize: 10,
-                                fontWeight: 700,
-                              }}
-                            >
-                              {tag.label}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                        <button
-                          onClick={() => setSelectedKey(meta.key)}
-                          style={{
-                            border: "none",
-                            borderRadius: 8,
-                            padding: "6px 12px",
-                            background: meta.color,
-                            color: "#08101f",
-                            fontSize: 11,
-                            fontWeight: 700,
-                            cursor: "pointer",
-                          }}
-                        >
-                          Select
-                        </button>
-                        <button
-                          onClick={() =>
-                            setExpanded((current) => ({
-                              ...current,
-                              [meta.key]: !current[meta.key],
-                            }))
-                          }
-                          style={{
-                            border: "1px solid rgba(255,255,255,0.1)",
-                            borderRadius: 8,
-                            padding: "6px 12px",
-                            background: "transparent",
-                            color: "#94a3b8",
-                            fontSize: 11,
-                            cursor: "pointer",
-                          }}
-                        >
-                          {isExpanded ? "Hide" : "Open"}
-                        </button>
-                      </div>
-                    </div>
-
-                    {isExpanded ? (
-                      <div style={{ padding: 12, background: "rgba(0,0,0,0.16)" }}>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 14px" }}>
-                          {SETUP_FIELDS.map((field) => (
-                            <div key={field.k}>
-                              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                                <span style={{ fontSize: 10, color: "#64748b" }}>{field.l}</span>
-                                <span style={{ fontSize: 10, fontWeight: 700 }}>{setup[field.k]}</span>
-                              </div>
-                              <MetricBar value={setup[field.k]} min={SETUP_FIELD_DEFS[field.k].min} max={SETUP_FIELD_DEFS[field.k].max} />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
-
-        {selectedSetup && selectedMeta && catalog ? (
-          <section style={panelStyle}>
-            <div style={panelHeaderStyle}>4. Review</div>
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 12,
-                background: "rgba(255,255,255,0.03)",
-                border: `1px solid ${selectedMeta.color}`,
-                marginBottom: 12,
-              }}
-            >
-              <div style={{ fontSize: 14, fontWeight: 700, color: selectedMeta.color }}>{selectedMeta.label}</div>
-              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
-                {track} / {weather === "rain" ? "Wet" : "Dry"} / {selectedMeta.group}
-              </div>
-              {selectedSetup.note ? (
-                <div style={{ fontSize: 11, color: "#cbd5e1", marginTop: 8 }}>{selectedSetup.note}</div>
-              ) : null}
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-              {[
-                { label: "Pit Window", value: catalog.track.pitWindow50 },
-                { label: "Strategy", value: catalog.track.strategy },
-                { label: "Quali Fuel", value: catalog.track.qualiFuel || "N/A" },
-                { label: "ERS Trigger", value: catalog.track.ersEnable || "N/A" },
-              ].map((item) => (
-                <div key={item.label} style={{ padding: 10, borderRadius: 12, background: "rgba(255,255,255,0.03)" }}>
-                  <div style={{ fontSize: 10, color: "#64748b", marginBottom: 4 }}>{item.label}</div>
-                  <div style={{ fontSize: 12, fontWeight: 700 }}>{item.value}</div>
-                </div>
-              ))}
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px 14px" }}>
-              {SETUP_FIELDS.map((field) => (
-                <div key={field.k}>
-                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
-                    <span style={{ fontSize: 10, color: "#64748b" }}>{field.l}</span>
-                    <span style={{ fontSize: 10, fontWeight: 700 }}>{selectedSetup[field.k]}</span>
-                  </div>
-                  <MetricBar value={selectedSetup[field.k]} min={SETUP_FIELD_DEFS[field.k].min} max={SETUP_FIELD_DEFS[field.k].max} />
-                </div>
-              ))}
-            </div>
-          </section>
-        ) : null}
-      </div>
-    </div>
+    </main>
   );
 }
-
-const panelStyle: CSSProperties = {
-  borderRadius: 16,
-  border: "1px solid rgba(255,255,255,0.08)",
-  background: "rgba(15, 23, 42, 0.78)",
-  overflow: "hidden",
-};
-
-const panelHeaderStyle: CSSProperties = {
-  padding: "12px 14px",
-  borderBottom: "1px solid rgba(255,255,255,0.08)",
-  fontSize: 13,
-  fontWeight: 700,
-};
-
-const cardButtonStyle: CSSProperties = {
-  width: "100%",
-  display: "flex",
-  alignItems: "center",
-  gap: 10,
-  padding: 12,
-  borderRadius: 12,
-  borderWidth: 1,
-  borderStyle: "solid",
-  cursor: "pointer",
-  color: "#e2e8f0",
-};

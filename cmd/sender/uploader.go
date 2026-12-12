@@ -707,26 +707,5 @@ func summaryRecordedAt(savedAtLocal string) (time.Time, bool) {
 // Final Classification follows, and the live position at that instant is not a
 // finishing position (history/20261102-finish-position-validation.md).
 func summaryFinishPosition(summary *races.RaceSummary) (int, bool) {
-	if summary == nil || summary.Detail == nil || summary.Detail.FinalizeTrigger != "SEND" {
-		return 0, false
-	}
-	if !resultStatusSettled(summary.Player.ResultStatus) {
-		return 0, false
-	}
-	switch summary.Session.SessionType {
-	case "Race", "Race 2", "Race 3":
-		position := summary.Player.FinalPosition
-		if position >= 1 && position <= 24 {
-			return position, true
-		}
-	}
-	return 0, false
-}
-
-// resultStatusSettled reports whether a LapData m_resultStatus is a terminal
-// result: 3 finished, 4 DNF, 5 DSQ, 6 not classified, 7 retired. 0 (invalid or
-// unknown, including summaries saved before the field existed), 1 (inactive)
-// and 2 (active) are not.
-func resultStatusSettled(status int) bool {
-	return status >= 3 && status <= 7
+	return summary.FinishPosition()
 }

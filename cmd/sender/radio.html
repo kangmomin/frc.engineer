@@ -81,9 +81,16 @@
     if (!quiet) speak(c);
   }
 
+  function reset() {
+    shown = [];
+    if (voiceOn && window.speechSynthesis) window.speechSynthesis.cancel();
+    render();
+  }
+
   function connect() {
     statusEl.textContent = 'CONNECTING'; statusEl.style.color = '#333';
     var es = new EventSource('/api/radio/stream');
+    es.addEventListener('reset', reset);
     es.addEventListener('hello', function(e) {
       statusEl.textContent = 'LIVE'; statusEl.style.color = '#00d2ff';
       try {
@@ -95,7 +102,7 @@
       } catch (err) {}
     });
     es.addEventListener('call', function(e) { try { add(JSON.parse(e.data)); } catch (err) {} });
-    es.onerror = function() { statusEl.textContent = 'RECONNECTING'; statusEl.style.color = '#e74c3c'; es.close(); setTimeout(connect, 2000); };
+    es.onerror = function() { reset(); statusEl.textContent = 'RECONNECTING'; statusEl.style.color = '#e74c3c'; es.close(); setTimeout(connect, 2000); };
   }
   setInterval(render, 1000);
   connect();

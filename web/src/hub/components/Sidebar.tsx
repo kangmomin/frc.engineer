@@ -60,7 +60,7 @@ export function Sidebar({ t, active, onNav, onLaunchLive, account, viewOnly = fa
         </div>
       </div>
 
-      <nav style={{ padding: '14px 0', flex: 1, overflowY: 'auto' }}>
+      <nav aria-label="PitHub" style={{ padding: '14px 0', flex: 1, overflowY: 'auto' }}>
         {NAV.filter((item) =>
           (!viewOnly || (item.id !== 'access' && item.id !== 'feedback-inbox'))
           && (item.id !== 'strategy' || (!viewOnly && !strategyDenied && canReadStrategy(account)))
@@ -83,8 +83,7 @@ export function Sidebar({ t, active, onNav, onLaunchLive, account, viewOnly = fa
                 cursor: 'pointer', color: on ? t.t1 : t.t2, fontFamily: MONO, fontSize: 11.5, letterSpacing: '.13em', fontWeight: 600,
               }}
             >
-              <span className="hubNavIndex" style={{ color: on ? t.accInk : t.navMuted, fontSize: 9.5, letterSpacing: 0 }}>{item.idx}</span>
-              <span className="hubMobileNavLabel">{item.label === 'MY SETUPS' ? 'SETUPS' : item.label}</span>
+              <span className="hubNavIndex" aria-hidden="true" style={{ color: on ? t.accInk : t.navMuted, fontSize: 9.5, letterSpacing: 0 }}>{item.idx}</span>
               <span className="hubNavLabel">{item.label}</span>
             </button>
           );
@@ -101,18 +100,11 @@ export function Sidebar({ t, active, onNav, onLaunchLive, account, viewOnly = fa
             color: viewOnly ? t.t3 : t.t2, opacity: viewOnly ? .55 : 1, fontFamily: MONO, fontSize: 11.5, letterSpacing: '.13em', fontWeight: 600,
           }}
         >
-          <span className="hubNavIndex" style={{ color: t.ok, fontSize: 9.5, letterSpacing: 0, animation: 'escpulse 1.6s ease-in-out infinite' }}>◆</span>
-          <span className="hubMobileNavLabel">LIVE</span>
+          <span className="hubNavIndex" aria-hidden="true" style={{ color: t.ok, fontSize: 9.5, letterSpacing: 0, animation: 'escpulse 1.6s ease-in-out infinite' }}>◆</span>
           <span className="hubNavLabel">{viewOnly ? 'LIVE · View As 미지원' : 'LIVE · 피트월'}</span>
         </button>
       </nav>
 
-      {/*
-        외부 이동이므로 nav 버튼이 아니라 <a>다. 다만 ≤720px에서 사이드바가 64px로
-        접히므로 hubNavButton 클래스와 라벨 span 쌍을 그대로 따른다(hub.css:65-72).
-        flex 자식은 flex 컨테이너가 아니므로 display:flex를 명시해야 한다.
-        권한과 무관한 커뮤니티 링크라 viewOnly로 가리지 않는다.
-      */}
       <a
         className="hubNavButton"
         href={DISCORD_URL}
@@ -126,8 +118,7 @@ export function Sidebar({ t, active, onNav, onLaunchLive, account, viewOnly = fa
           color: t.t2, fontFamily: MONO, fontSize: 11.5, letterSpacing: '.13em', fontWeight: 600,
         }}
       >
-        <span className="hubNavIndex" style={{ color: t.navMuted, fontSize: 9.5, letterSpacing: 0 }}>↗</span>
-        <span className="hubMobileNavLabel">DISCORD</span>
+        <span className="hubNavIndex" aria-hidden="true" style={{ color: t.navMuted, fontSize: 9.5, letterSpacing: 0 }}>↗</span>
         <span className="hubNavLabel">DISCORD</span>
       </a>
 

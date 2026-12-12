@@ -1,563 +1,233 @@
 .overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-  pointer-events: none;
+  display: contents;
+  --archive-line: #43484b;
   color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.browserPanel, .modalShell {
+  position: fixed;
+  color-scheme: dark;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  max-height: none;
+  max-width: none;
+  border: 1px solid var(--archive-line);
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .browserPanel {
-  position: absolute;
-  top: 24px;
-  left: 24px;
-  bottom: 24px;
-  width: min(560px, calc(100vw - 48px));
-  overflow: auto;
-  pointer-events: auto;
-  background:
-    linear-gradient(180deg, rgba(28, 27, 28, 0.98), rgba(14, 14, 15, 0.98)),
-    repeating-linear-gradient(45deg,
-      rgba(255, 255, 255, 0.016) 0,
-      rgba(255, 255, 255, 0.016) 2px,
-      transparent 2px,
-      transparent 7px);
-  border: 1px solid rgba(59, 73, 76, 0.15);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(22px);
-}
-
-.archive {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  min-height: 100%;
-  padding: 18px;
-}
-
-.hero,
-.section,
-.replayHero,
-.replayHud,
-.modalCard {
-  background:
-    linear-gradient(180deg, rgba(53, 52, 54, 0.8), rgba(32, 31, 32, 0.92)),
-    repeating-linear-gradient(45deg,
-      rgba(255, 255, 255, 0.018) 0,
-      rgba(255, 255, 255, 0.018) 2px,
-      transparent 2px,
-      transparent 6px);
-  border: 1px solid rgba(59, 73, 76, 0.15);
-}
-
-.hero,
-.replayHero {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
-}
-
-.section,
-.replayHud,
-.modalCard {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-}
-
-.eyebrow,
-.sectionHeader span,
-.summaryMeta,
-.label,
-.markerMeta,
-.chip {
-  font-size: 11px;
-  line-height: 1.2;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.eyebrow {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.title,
-.modalTitle {
+  inset: 14px auto 14px 14px;
+  width: min(560px, calc(100vw - 28px));
+  height: calc(100dvh - 28px);
   margin: 0;
-  font-family: var(--font-racing);
-  font-weight: 800;
-  line-height: 1;
-}
-
-.title {
-  font-size: 1.7rem;
-}
-
-.modalTitle {
-  font-size: 1.2rem;
-}
-
-.subtitle {
-  margin: 0;
-  color: var(--text-secondary);
-}
-
-.heroActions,
-.modalActions {
-  display: flex;
-  gap: 8px;
-}
-
-.actionButton,
-.closeButton,
-.speedButton,
-.markerButton,
-.listButton {
-  border: 1px solid rgba(59, 73, 76, 0.2);
-  background: rgba(0, 0, 0, 0.18);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
-}
-
-.actionButton,
-.closeButton,
-.markerButton {
-  padding: 10px 14px;
-  font-family: var(--font-racing);
-  font-size: 0.82rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.actionButton:hover,
-.closeButton:hover,
-.speedButton:hover,
-.markerButton:hover,
-.listButton:hover {
-  border-color: rgba(0, 229, 255, 0.35);
-  background: rgba(0, 229, 255, 0.12);
-}
-
-.closeButton {
-  color: var(--accent-lime);
-}
-
-.sectionHeader {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.sectionHeader h3 {
-  margin: 0;
-  font-family: var(--font-racing);
-  font-size: 1rem;
-  font-weight: 800;
-}
-
-.sectionHeader span,
-.summaryMeta,
-.label,
-.markerMeta {
-  color: var(--text-secondary);
-}
-
-.filters {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.searchInput,
-.select {
-  width: 100%;
-  border: 1px solid rgba(59, 73, 76, 0.2);
-  background: rgba(14, 14, 15, 0.64);
-  color: var(--text-primary);
-  padding: 11px 12px;
-}
-
-.toggleRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text-secondary);
-}
-
-.raceList {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.listButton {
-  width: 100%;
-  padding: 12px;
-  text-align: left;
-}
-
-.listButtonActive {
-  border-color: rgba(0, 229, 255, 0.35);
-  background: rgba(0, 229, 255, 0.12);
-}
-
-.listTop,
-.listMeta,
-.timelineHeader,
-.controls,
-.markers {
-  display: flex;
-  gap: 10px;
-}
-
-.listTop,
-.timelineHeader {
-  align-items: center;
-  justify-content: space-between;
-}
-
-.listTitle {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.listTitle strong {
-  font-family: var(--font-racing);
-  font-weight: 800;
-}
-
-.listMeta {
-  flex-wrap: wrap;
-  margin-top: 8px;
-  color: var(--text-secondary);
-  font-size: 0.85rem;
-}
-
-.listChips,
-.summaryMeta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
-  background: rgba(0, 0, 0, 0.24);
-  color: var(--text-secondary);
-}
-
-.chipAccent,
-.chipReplay {
-  color: var(--accent-lime);
-}
-
-.chipSummary {
-  color: var(--accent);
-}
-
-.chipResult {
-  color: #f7d047;
-}
-
-.replayHero {
-  position: absolute;
-  top: 24px;
-  left: 24px;
-  right: 24px;
-  pointer-events: auto;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.32);
-  transition: opacity 0.24s ease, transform 0.24s ease;
-}
-
-.replayHud {
-  position: absolute;
-  left: 50%;
-  bottom: 24px;
-  width: min(1040px, calc(100vw - 48px));
-  max-height: min(50vh, 460px);
-  overflow: auto;
-  pointer-events: auto;
-  transform: translateX(-50%);
-  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.36);
-  transition: opacity 0.24s ease, transform 0.24s ease;
-}
-
-.replayChromeHidden {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.replayHero.replayChromeHidden {
-  transform: translateY(-18px);
-}
-
-.replayHud.replayChromeHidden {
-  transform: translate(-50%, 24px);
-}
-
-.replayPeekButton {
-  position: absolute;
-  right: 24px;
-  bottom: 24px;
-  z-index: 1;
-  padding: 10px 14px;
-  border: 1px solid rgba(59, 73, 76, 0.2);
-  background: rgba(14, 14, 15, 0.72);
-  color: var(--text-primary);
-  font-family: var(--font-racing);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  cursor: pointer;
-  pointer-events: auto;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.32);
-}
-
-.replayPeekButton:hover {
-  border-color: rgba(0, 229, 255, 0.35);
-  background: rgba(0, 229, 255, 0.12);
-}
-
-.timelineRailWrap {
-  position: relative;
-  padding-top: 22px;
-}
-
-.markerRail {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 18px;
-}
-
-.markerDot {
-  position: absolute;
-  top: 3px;
-  width: 10px;
-  height: 10px;
-  border: 0;
-  border-radius: 999px;
-  transform: translateX(-50%);
-  cursor: pointer;
-}
-
-.markerDotPenalty {
-  background: var(--accent-red);
-}
-
-.markerDotSafety {
-  background: #f7d047;
-}
-
-.markerDotBattle {
-  background: var(--accent);
-}
-
-.timelineInput {
-  width: 100%;
-}
-
-.timelineHeader {
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-}
-
-.controls {
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.speedButton,
-.markerButton {
-  padding: 8px 10px;
-}
-
-.speedButtonActive {
-  border-color: rgba(205, 255, 19, 0.35);
-  background: rgba(205, 255, 19, 0.14);
-  color: var(--accent-lime);
-}
-
-.frameStats {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.statCard {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  background: rgba(14, 14, 15, 0.5);
-}
-
-.statValue {
-  font-family: var(--font-racing);
-  font-size: 1.15rem;
-  font-weight: 800;
-}
-
-.label {
-  display: block;
-  margin-bottom: 4px;
-}
-
-.markers {
-  flex-direction: column;
-  max-height: 180px;
-  overflow: auto;
-}
-
-.markerButton {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  text-align: left;
-}
-
-.markerCopy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.markerMeta {
-  max-width: 190px;
-  text-align: right;
-}
-
-.emptyState,
-.errorState {
-  padding: 16px;
-  color: var(--text-secondary);
-  background: rgba(14, 14, 15, 0.5);
-}
-
-.errorState,
-.modalCardError .subtitle {
-  color: var(--accent-red-hover);
+  border-radius: 12px;
+  scroll-padding-block: 16px;
 }
 
 .modalShell {
-  position: fixed;
-  inset: 0;
-  z-index: 30;
+  width: min(450px, calc(100vw - 28px));
+  margin: auto;
+  max-height: 90dvh;
+  border-radius: 12px;
+}
+
+.browserPanel::backdrop, .modalShell::backdrop { background: rgba(2, 5, 8, .64); }
+.archive { padding: clamp(14px, 3vw, 22px); }
+.hero, .section, .modalCard { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+.section { margin-top: 20px; border-top: 1px solid var(--archive-line); padding-top: 16px; }
+.modalCard { padding: 22px; overflow-wrap: anywhere; }
+.modalCardError .subtitle, .errorState { color: #ffb5ba; }
+
+.eyebrow {
+  color: var(--accent-cyan);
+  font: 700 11px/1.25 var(--font-body);
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.title, .modalTitle { font: 700 clamp(23px, 4vw, 30px)/1.2 var(--font-racing); margin: 4px 0; }
+.subtitle, .emptyState, .errorState { font-size: 14px; line-height: 1.45; }
+.subtitle, .emptyState { color: var(--text-secondary); }
+.emptyState, .errorState { padding-block: 12px; }
+.errorState button { margin-left: 8px; }
+
+.heroActions, .modalActions, .listChips, .listMeta, .controls {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.actionButton, .closeButton, .speedButton, .markerButton, .listButton, .replayPeekButton {
+  color: var(--text-primary);
+  border: 1px solid #535c60;
+  background: var(--bg-surface);
+  border-radius: 6px;
+  cursor: pointer;
+  font: 600 13px/1.25 var(--font-body);
+  padding: 8px 12px;
+  min-height: 38px;
+}
+
+.overlay :is(button, input, select, summary):focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+.overlay button:not(:disabled, [aria-disabled="true"]):hover {
+  border-color: var(--accent-cyan);
+  background: #26363a;
+}
+
+.overlay :is(button:disabled, button[aria-disabled="true"]) { color: #a4b0b4; cursor: default; border-color: #353c3e; }
+.closeButton { color: var(--accent-lime); }
+.sectionHeader, .timelineHeader, .listTop, .replayHero, .replayTitle {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sectionHeader h3, .replayTitle h2 { font: 700 16px/1.2 var(--font-racing); }
+.sectionHeader span, .summaryMeta, .listMeta, .label, .markerMeta {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.filters, .frameStats { display: grid; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.searchInput, .select {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding: 8px;
+  background: var(--bg-surface);
+  border: 1px solid #596366;
+  border-radius: 6px;
+  color: var(--text-primary);
+}
+
+.searchInput::placeholder { color: var(--text-secondary); }
+.toggleRow { display: flex; gap: 8px; align-items: center; cursor: pointer; min-height: 32px; }
+.toggleRow input { width: 17px; height: 17px; accent-color: var(--accent-cyan); }
+.raceList, .markers { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.listButton { text-align: left; padding: 14px; border-color: var(--archive-line); }
+.listButtonActive { border-color: var(--accent-cyan); }
+.listTitle { display: grid; gap: 5px; font-size: 15px; overflow-wrap: anywhere; }
+.listTop { flex-wrap: wrap; }
+.listMeta { margin-top: 10px; column-gap: 14px; overflow-wrap: anywhere; }
+.chip { color: var(--text-secondary); font-size: 12px; }
+.chipAccent, .chipReplay { color: var(--accent-cyan); }
+.chipSummary { color: var(--accent-lime); }
+.chipResult { color: var(--accent-orange); }
+
+/* A separate row lets the timing table keep its own vertical scroll range. */
+.replayHud:not([hidden]) {
+  flex: none;
+  position: relative;
   display: grid;
-  place-items: center;
-  pointer-events: auto;
-  background: rgba(10, 10, 11, 0.42);
-  backdrop-filter: blur(10px);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 16px;
+  background: var(--bg-secondary);
+  padding: 10px clamp(12px, 2vw, 28px);
+  max-height: 48dvh;
+  border-top: 1px solid var(--archive-line);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
-.modalCard {
-  width: min(460px, calc(100vw - 40px));
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.42);
+.replayHero, .details { grid-column: 1 / -1; }
+.replayTitle { min-width: 0; justify-content: flex-start; gap: 14px; }
+.replayTitle :is(h2, .summaryMeta) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.replayHero .heroActions { flex-shrink: 0; }
+
+.timelineHeader {
+  grid-column: 1;
+  grid-row: 2;
+  font: 500 12px/1.3 'JetBrains Mono', monospace;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+  gap: 2px 12px;
 }
 
-.modalCardError {
-  border-color: rgba(255, 106, 106, 0.28);
+.timelineRailWrap { grid-column: 1; grid-row: 3; position: relative; }
+.timelineInput { width: 100%; height: 24px; display: block; cursor: pointer; accent-color: var(--accent-cyan); }
+.markerRail { position: relative; height: 10px; margin-inline: 7px; }
+.markerDot {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 0;
+  cursor: pointer;
+  background: var(--text-secondary);
+}
+.markerDotSafety { background: #ffd568; }
+.markerDotPenalty { background: #ff7682; }
+.markerDotBattle { background: var(--accent-lime); }
+.controls { grid-column: 2; grid-row: 2 / 4; gap: 5px; }
+.speedSelect { display: none; }
+.speedButton { min-width: 38px; padding-inline: 8px; }
+.speedButtonActive { border-color: var(--accent-cyan); background: var(--bg-panel-accent); color: var(--accent-cyan); }
+.controls .markerButton:nth-child(2) { min-width: 72px; color: var(--accent-lime); }
+.details summary { cursor: pointer; width: fit-content; font-size: 13px; color: var(--text-secondary); padding: 6px 0; }
+.details summary:hover { color: var(--accent-cyan); }
+.frameStats { grid-template-columns: repeat(auto-fit, minmax(124px, 1fr)); margin-block: 8px 16px; }
+.statCard { display: grid; gap: 4px; background: var(--bg-surface-elevated); border-radius: 5px; padding: 10px; }
+.statValue { font: 700 16px/1.25 var(--font-racing); overflow-wrap: anywhere; }
+.markers { margin-block: 10px; }
+.markers .markerButton { display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; }
+.markerCopy { display: grid; overflow-wrap: anywhere; gap: 4px; }
+.markerMeta { text-align: right; flex-shrink: 0; }
+.replayPeekButton { position: fixed; z-index: 22; bottom: 10px; left: 12px; background: var(--bg-primary); }
+
+[data-voice-dock] .replayHud { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+[data-voice-dock] .details[open] { padding-bottom: 48px; }
+
+@media (max-width: 970px) {
+  .replayHud:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+  .replayTitle .summaryMeta { display: none; }
+  .controls { grid-column: 1; grid-row: 4; }
+  .replayHero { flex-wrap: wrap; }
+  .heroActions { max-width: 100%; }
+  .replayTitle { gap: 10px; }
+  .timelineHeader { font-size: 11px; }
 }
 
-.modalActions {
-  justify-content: flex-end;
-}
-
-@media (max-width: 1100px) {
-  .replayHero {
-    left: 16px;
-    right: 16px;
-  }
-
-  .replayHud {
-    width: calc(100vw - 32px);
-    bottom: 16px;
-  }
-
-  .replayPeekButton {
-    right: 16px;
-    bottom: 16px;
-  }
-}
-
-@media (max-width: 900px) {
-  .browserPanel {
-    top: 16px;
-    left: 16px;
-    bottom: 16px;
-    width: calc(100vw - 32px);
-  }
-
-  .hero,
-  .replayHero {
-    flex-direction: column;
-  }
-
-  .heroActions {
+@media (max-width: 600px) {
+  .browserPanel { inset: 0; width: 100%; height: 100dvh; border: 0; border-radius: 0; }
+  .archive { padding-block: max(16px, env(safe-area-inset-top)) max(18px, env(safe-area-inset-bottom)); }
+  .heroActions button, .controls button { flex: 1 1 auto; min-height: 40px; padding: 7px; font-size: 12px; }
+  .replayTitle { width: 100%; }
+  .replayHero .heroActions { width: 100%; }
+  .controls { display: grid; grid-template-columns: 1fr 1.1fr 1fr 1.25fr; }
+  .controls .markerText, .controls .speedButton { display: none; }
+  .speedSelect {
+    display: block;
     width: 100%;
+    height: 40px;
+    color-scheme: dark;
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    border: 1px solid #535c60;
+    border-radius: 6px;
+    padding-left: 7px;
   }
-
-  .filters,
-  .frameStats {
-    grid-template-columns: 1fr;
-  }
+  .details summary { min-height: 32px; }
+  .frameStats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-voice-dock] .replayHud:not([hidden]) { margin-bottom: max(50px, calc(46px + env(safe-area-inset-bottom))); padding-bottom: 6px; }
+  [data-voice-dock] .replayPeekButton { bottom: max(56px, calc(54px + env(safe-area-inset-bottom))); }
+  [data-voice-dock] .details[open] { padding-bottom: 0; }
 }
 
-@media (max-width: 640px) {
-  .browserPanel,
-  .replayHero,
-  .replayHud {
-    left: 12px;
-    right: 12px;
-    width: auto;
-  }
-
-  .browserPanel {
-    top: 12px;
-    bottom: 12px;
-  }
-
-  .replayHud {
-    transform: none;
-    bottom: 12px;
-  }
-
-  .replayHud.replayChromeHidden {
-    transform: translateY(24px);
-  }
-
-  .archive {
-    padding: 14px;
-  }
-
-  .replayPeekButton {
-    right: 12px;
-    bottom: 12px;
-  }
-
-  .heroActions,
-  .modalActions {
-    flex-direction: column;
-  }
-
-  .actionButton,
-  .closeButton,
-  .markerButton {
-    width: 100%;
-  }
+@media (max-width: 420px) {
+  .filters { grid-template-columns: minmax(0, 1fr); }
+  .section { gap: 8px; margin-top: 14px; padding-top: 12px; }
+  .listButton { padding: 11px; }
 }

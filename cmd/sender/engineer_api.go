@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"frc.engineer/internal/engineer"
@@ -20,7 +21,8 @@ const (
 // engineerAPI serves the virtual engineer's local HTTP endpoints. Routes are
 // registered in main.go (route patterns must stay string literals there).
 type engineerAPI struct {
-	eng *engineer.Engine
+	settingsMu sync.Mutex
+	eng        *engineer.Engine
 	// persist stores settings in sender-config.json. It runs after the engine
 	// accepted them.
 	persist func(engineer.Settings) error
@@ -62,6 +64,8 @@ func (a *engineerAPI) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeEngineerJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	next := body.Settings
 	current := a.eng.Settings()
 	switch {
@@ -76,6 +80,7 @@ func (a *engineerAPI) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if a.persist != nil {
 		if err := a.persist(a.eng.Settings()); err != nil {
+			_ = a.eng.SetSettings(current)
 			writeEngineerJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save settings"})
 			return
 		}
@@ -129,7 +134,7 @@ func (a *engineerAPI) stream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rc := http.NewResponseController(w)
-	calls, cancel := a.eng.Subscribe()
+	calls, cancel := a.eng.SubscribeStream()
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -159,7 +164,16 @@ func (a *engineerAPI) stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case c, ok := <-calls:
-			if !ok || !send("call", c) {
+			if !ok {
+				return
+			}
+			if c.SessionReset {
+				if !send("reset", struct{}{}) {
+					return
+				}
+				continue
+			}
+			if !send("call", c) {
 				return
 			}
 		case <-heartbeat.C:

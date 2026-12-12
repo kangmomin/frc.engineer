@@ -1,3 +1,6 @@
+import layout from '../TelemetryLayout.module.css';
+import { useLiveInput } from '../../shell/useLiveInput';
+import { InputNotice } from '../../shell/InputNotice';
 import { useMemo, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { getTeamColor, getTeamName } from '../../constants/teamColors';
@@ -7,6 +10,7 @@ import { TelemetryWaitingActions } from '../../shell/TelemetryWaitingActions';
 import type { ShellControls } from '../../shell/types';
 import { moveVsStart } from '../../store/raceMetaStore';
 import { useDisplayedRaceMeta, useDisplayedSourceKey } from '../../store/replayDerivedStore';
+import type { DriverInfo } from '../../types/telemetry';
 import { useTelemetryStore } from '../../store/telemetryStore';
 import { codeFromDriverName, deriveDriverCodes } from '../../utils/driverCodes';
 import { formatLapTime } from '../../utils/formatters';
@@ -29,15 +33,18 @@ import {
 import { deriveStrategyBoard } from './derive/strategyBoard';
 import { useBattleEngine } from './useBattleEngine';
 
+const issueTime = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
+
 function timeTag(ts: number): string {
   try {
-    return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts));
+    return issueTime.format(ts);
   } catch {
     return '·';
   }
 }
 
 export function BroadcastView({ controls }: { controls: ShellControls }) {
+  const inputStatus = useLiveInput();
   // positions(60Hz fast 채널)는 이 뷰에서 쓰지 않는다. pitwallState 객체 전체가 아니라
   // drivers/session/gameFormat 슬라이스만 구독해, updatePositions 가 pitwallState 참조만
   // 교체하는 프레임(위 세 슬라이스 참조는 보존됨)에는 재렌더/재조립되지 않게 한다.
@@ -68,7 +75,6 @@ export function BroadcastView({ controls }: { controls: ShellControls }) {
   const sessionKey = useDisplayedSourceKey();
 
   const codes = useMemo(() => deriveDriverCodes(drivers), [drivers]);
-  const battles = useBattleEngine(drivers, sessionKey, epoch, is2026, session?.safetyCar);
 
   // ── 게이트 (모든 hook 이후) ──
   if (!session || drivers.length === 0) {
@@ -126,6 +132,73 @@ export function BroadcastView({ controls }: { controls: ShellControls }) {
     };
   });
 
+  const nameToCode = new Map<string, string>();
+  for (const d of drivers) {
+    const c = codes.get(d.index);
+    if (c && d.name) nameToCode.set(d.name, c);
+  }
+  const issues: IssueItem[] = notifications.slice(0, 10).map((n, idx) => ({
+    id: n.id,
+    lapTag: notificationLaps[n.id] != null ? `L${notificationLaps[n.id]}` : timeTag(n.timestamp),
+    code: n.driverName ? nameToCode.get(n.driverName) ?? codeFromDriverName(n.driverName) : '—',
+    text: n.message,
+    colorKey: classifyIssue(n.message, n.severity),
+    highlight: idx === 0,
+  }));
+
+  const cond = getTrackCondition(session?.weather ?? '');
+  const weatherVM: WeatherVM = {
+    weather: session?.weather ?? 'clear',
+    condLabel: cond.label,
+    trackTemp: session?.trackTemp ?? 0,
+    airTemp: session?.airTemp ?? 0,
+    rain: rainRisk,
+    iconColor: cond.tone === 'mixed' ? 'var(--accent-soft)' : 'var(--accent)',
+  };
+
+  return (
+    <div className={layout.view}>
+      <BroadcastHeader
+        controls={controls}
+        gpTitle={(session?.trackName ?? '').toUpperCase() || 'GRAND PRIX'}
+        gpSubtitle={`Broadcast Feed · ${sessionType}`}
+        lap={lapCounter}
+        fastest={fastest}
+        activeVersion={is2026 ? 26 : 25}
+        status={raceStatus}
+      />
+      <InputNotice status={inputStatus} />
+      <main className={layout.broadcast}>
+        <RunningOrderPanel rows={orderRows} detail={runningOrderDetail} />
+        <section className={layout.central}>
+          {inputStatus ? (
+            <LiveBattlesPanel cards={[]} detail="On hold" paused />
+          ) : (
+            <RaceBattles drivers={drivers} codes={codes} sessionKey={sessionKey} epoch={epoch} is2026={is2026} safetyCar={session.safetyCar} />
+          )}
+          {!inputStatus && <StrategyPanel strategy={strategy} />}
+        </section>
+        <aside className={layout.feed}>
+          <IssueFeedPanel items={issues} />
+          <FieldStatusPanel field={fieldStatus} />
+          <WeatherPanel weather={weatherVM} />
+        </aside>
+      </main>
+    </div>
+  );
+}
+
+// Keep the battle history's extra render local to the cards. Unmounting
+// while input is stale also prevents comparing gaps across a long pause.
+function RaceBattles({ drivers, codes, sessionKey, epoch, is2026, safetyCar }: {
+  drivers: DriverInfo[];
+  codes: ReadonlyMap<number, string>;
+  sessionKey: string;
+  epoch: number;
+  is2026: boolean;
+  safetyCar?: string;
+}) {
+  const battles = useBattleEngine(drivers, sessionKey, epoch, is2026, safetyCar);
   const driverByIndex = new Map(drivers.map((d) => [d.index, d]));
   const battleCards: BattleCard[] = battles.map((b) => {
     const atk = driverByIndex.get(b.attackerIndex);
@@ -161,62 +234,14 @@ export function BroadcastView({ controls }: { controls: ShellControls }) {
     };
   });
 
-  const nameToCode = new Map<string, string>();
-  for (const d of drivers) {
-    const c = codes.get(d.index);
-    if (c && d.name) nameToCode.set(d.name, c);
-  }
-  const issues: IssueItem[] = notifications.slice(0, 10).map((n, idx) => ({
-    id: n.id,
-    lapTag: notificationLaps[n.id] != null ? `L${notificationLaps[n.id]}` : timeTag(n.timestamp),
-    code: n.driverName ? nameToCode.get(n.driverName) ?? codeFromDriverName(n.driverName) : '—',
-    text: n.message,
-    colorKey: classifyIssue(n.message, n.severity),
-    highlight: idx === 0,
-  }));
-
-  const cond = getTrackCondition(session?.weather ?? '');
-  const weatherVM: WeatherVM = {
-    weather: session?.weather ?? 'clear',
-    condLabel: cond.label,
-    trackTemp: session?.trackTemp ?? 0,
-    airTemp: session?.airTemp ?? 0,
-    rain: rainRisk,
-    iconColor: cond.tone === 'mixed' ? 'var(--accent-soft)' : 'var(--accent)',
-  };
-
-  return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
-      <BroadcastHeader
-        controls={controls}
-        gpTitle={(session?.trackName ?? '').toUpperCase() || 'GRAND PRIX'}
-        gpSubtitle={`Broadcast Feed · ${sessionType}`}
-        lap={lapCounter}
-        fastest={fastest}
-        activeVersion={is2026 ? 26 : 25}
-        status={raceStatus}
-      />
-      <main style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: '430px minmax(0,1fr) 366px', gap: 11 }}>
-        <RunningOrderPanel rows={orderRows} detail={runningOrderDetail} />
-        <section style={{ minHeight: 0, display: 'flex', flexDirection: 'column', gap: 11 }}>
-          <LiveBattlesPanel cards={battleCards} detail={`${battleCards.length} on track`} />
-          <StrategyPanel strategy={strategy} />
-        </section>
-        <aside style={{ minHeight: 0, display: 'flex', flexDirection: 'column', gap: 11 }}>
-          <IssueFeedPanel items={issues} />
-          <FieldStatusPanel field={fieldStatus} />
-          <WeatherPanel weather={weatherVM} />
-        </aside>
-      </main>
-    </div>
-  );
+  return <LiveBattlesPanel cards={battleCards} detail={`${battleCards.length} on track`} />;
 }
 
 function BroadcastEmpty({ controls, message, sub, actions }: { controls: ShellControls; message: string; sub?: string; actions?: ReactNode }) {
   return (
-    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', padding: 16, gap: 11 }}>
-      <header style={{ flex: 'none', display: 'flex', alignItems: 'center', gap: 14, background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: '11px 18px', boxShadow: 'var(--shadow-panel)' }}>
-        <NavTabs active={controls.view} onNavigate={controls.onNavigate} disabled={controls.navDisabled} />
+    <div className={layout.view}>
+      <header className={layout.waiting}>
+        <NavTabs controls={controls} />
         <div style={{ fontFamily: 'var(--font-racing)', fontWeight: 800, fontSize: 16 }}>WORLD FEED</div>
       </header>
       <div role="status" aria-live="polite" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, color: 'var(--text-muted)' }}>

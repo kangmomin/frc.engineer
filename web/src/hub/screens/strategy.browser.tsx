@@ -5,6 +5,8 @@ import { PARENT_TOKEN_KEY, clearViewAsSession } from '../data/session';
 import { strategyContextFixture, strategyCorpusFixture, strategyResultFixture, strategyObservationFixture } from '../data/strategy.testdata';
 import type { StrategyContexts, StrategyResult } from '../data/strategy';
 
+export const viewports = [[1366, 768]];
+
 const pause = (ms = 20) => new Promise<void>(resolve => setTimeout(resolve, ms));
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
 async function until(test: () => boolean, message: string) { const end = performance.now() + 5000; while (!test()) { check(performance.now() < end, `${message}\n${document.body.innerText.slice(-3000)}`); await pause(); } }

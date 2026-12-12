@@ -57,8 +57,9 @@ function deltaTone(deltaMs: number): string {
 
 /** TyrePredictorPanel과 공유(FIX-5) — 그쪽은 예측 연산 특성상 `?? 0`으로 unwrap해 쓴다. */
 export function averageWear(driver: DriverInfo): number | null {
-  if (driver.tyreSetWear != null) return driver.tyreSetWear;
-  if (driver.tireWear.length > 0) {
+  const valid = (pct: number) => Number.isFinite(pct) && pct >= 0 && pct <= 100;
+  if (driver.tyreSetWear != null && valid(driver.tyreSetWear)) return driver.tyreSetWear;
+  if (driver.tireWear?.length && driver.tireWear.every(valid)) {
     return driver.tireWear.reduce((sum, w) => sum + w, 0) / driver.tireWear.length;
   }
   return null;

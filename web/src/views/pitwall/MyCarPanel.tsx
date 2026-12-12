@@ -24,7 +24,7 @@ const PIT_WINDOW_STYLE: Record<PitWindowVM['tone'], { bg: string; border: string
   closed: { bg: 'rgba(132,147,150,.08)', border: 'var(--bg-panel-border)', dot: 'var(--text-muted)', text: 'var(--text-muted)' },
 };
 
-export function MyCarPanel({ car, detail }: { car: MyCarVM | null; detail: string }) {
+export function MyCarPanel({ car, detail, holdAdvice }: { car: MyCarVM | null; detail: string; holdAdvice?: boolean }) {
   if (!car) {
     return (
       <div style={{ background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: 11, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -34,7 +34,7 @@ export function MyCarPanel({ car, detail }: { car: MyCarVM | null; detail: strin
     );
   }
 
-  const pw = car.pitWindow;
+  const pw = holdAdvice ? null : car.pitWindow;
   const pwStyle = pw ? PIT_WINDOW_STYLE[pw.tone] : null;
 
   return (

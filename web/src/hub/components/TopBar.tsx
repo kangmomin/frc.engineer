@@ -11,13 +11,16 @@ interface Props {
   ctx: string;
   credits: number | null;
   walletInitialized?: boolean;
+  onRetryWallet?: () => void;
+  onMenu?: () => void;
+  menuOpen?: boolean;
   search: PlatformSearch;
   onSearchSelect: (result: SearchResult) => void;
 }
 
 type SearchStatus = 'idle' | 'loading' | 'ready' | 'empty' | 'error';
 
-export function TopBar({ t, ctx, credits, walletInitialized, search, onSearchSelect }: Props) {
+export function TopBar({ t, ctx, credits, walletInitialized, onRetryWallet, onMenu, menuOpen, search, onSearchSelect }: Props) {
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
@@ -86,6 +89,14 @@ export function TopBar({ t, ctx, credits, walletInitialized, search, onSearchSel
         alignItems: 'center', gap: 18, padding: '0 24px', background: t.rail,
       }}
     >
+      {onMenu && (
+        <button type="button" className="hubMenuToggle" onClick={onMenu} aria-label="메뉴 열기" aria-haspopup="dialog" aria-expanded={menuOpen}>
+          <svg width="19" height="19" viewBox="0 0 20 20" aria-hidden="true" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+            <path d="M2 4h16M2 10h16M2 16h16" />
+          </svg>
+          메뉴
+        </button>
+      )}
       <div className="hubTopContext" style={{ fontFamily: MONO, fontSize: 11, letterSpacing: '.13em', color: t.t2, fontWeight: 600, whiteSpace: 'nowrap' }}>{ctx}</div>
       <div className="hubSearch" style={{ flex: '1 1 260px', maxWidth: 480, position: 'relative' }}>
         <span className="hubSearchIcon" aria-hidden="true">⌕</span>
@@ -111,6 +122,7 @@ export function TopBar({ t, ctx, credits, walletInitialized, search, onSearchSel
           </div>
         )}
       </div>
+      {onRetryWallet && <button type="button" className="hubRetry" onClick={onRetryWallet}>잔액 다시 시도</button>}
       {(credits != null || walletInitialized === false) && (
         <div className="hubCredits" style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '6px 13px', background: t.panel2, border: `1px solid ${t.line}`, borderRadius: 9 }}>
           <span style={{ fontFamily: MONO, fontWeight: 700, fontSize: 13, color: t.accInk, letterSpacing: '.01em' }}>{walletInitialized === false ? '—' : `⬢ ${credits?.toLocaleString('en-US')}`}</span>

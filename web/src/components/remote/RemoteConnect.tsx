@@ -43,7 +43,13 @@ function getRoomsEndpoint(signalingUrl: string): string {
   return url.toString();
 }
 
-export function RemoteConnect({
+export function RemoteConnect(props: RemoteConnectProps) {
+  // A replacement invitation is a different credential scope.
+  const identity = JSON.stringify([props.initialSignalingUrl, props.initialRoomId, props.initialRoomCode]);
+  return <RoomPicker key={identity} {...props} />;
+}
+
+function RoomPicker({
   onConnect,
   connectionState,
   onCancel,
@@ -57,28 +63,25 @@ export function RemoteConnect({
 }: RemoteConnectProps) {
   const [signalingUrl, setSignalingUrl] = useState(initialSignalingUrl || getDefaultSignalingUrl);
   const [rooms, setRooms] = useState<RoomListItem[]>([]);
-  const [selectedRoomId, setSelectedRoomId] = useState(initialRoomId);
-  const [password, setPassword] = useState(initialPassword);
+  const [selection, setSelection] = useState({
+    roomId: initialRoomId,
+    code: initialRoomCode,
+    password: initialRoomId || initialRoomCode ? initialPassword : '',
+    missing: false,
+    autoSelect: !initialRoomId && !initialRoomCode,
+  });
+  const { roomId: selectedRoomId, password } = selection;
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [roomsError, setRoomsError] = useState('');
   const roomsRequestRef = useRef<AbortController | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => {
-    if (initialSignalingUrl) {
-      setSignalingUrl(initialSignalingUrl);
-    }
-  }, [initialSignalingUrl]);
-
-  useEffect(() => {
-    if (initialRoomId) {
-      setSelectedRoomId(initialRoomId);
-    }
-  }, [initialRoomId]);
-
-  useEffect(() => {
-    setPassword(initialPassword);
-  }, [initialPassword]);
+  function changeServer(value: string) {
+    roomsRequestRef.current?.abort();
+    setSignalingUrl(value);
+    setRooms([]);
+    setSelection({ roomId: '', code: '', password: '', missing: false, autoSelect: false });
+  }
 
   const fetchRooms = useCallback(async () => {
     roomsRequestRef.current?.abort();
@@ -110,20 +113,23 @@ export function RemoteConnect({
       if (controller.signal.aborted) return;
       const data = Array.isArray(raw) ? (raw as RoomListItem[]) : [];
       setRooms(data);
-      setSelectedRoomId((current) => {
-        if (current && data.some((room) => room.roomId === current)) {
-          return current;
+      setSelection((current) => {
+        const room = current.roomId
+          ? data.find((item) => item.roomId === current.roomId)
+          : current.code
+            ? data.find((item) => item.roomCode === current.code)
+            : current.autoSelect ? data[0] : undefined;
+        if (!room) {
+          if (!current.roomId && !current.code) return current;
+          return { roomId: '', code: '', password: '', missing: true, autoSelect: false };
         }
-        if (initialRoomId && data.some((room) => room.roomId === initialRoomId)) {
-          return initialRoomId;
-        }
-        if (initialRoomCode) {
-          const matchingRoom = data.find((room) => room.roomCode === initialRoomCode);
-          if (matchingRoom) {
-            return matchingRoom.roomId;
-          }
-        }
-        return data[0]?.roomId ?? '';
+        return {
+          roomId: room.roomId,
+          code: '',
+          password: room.requiresPassword ? current.password : '',
+          missing: false,
+          autoSelect: false,
+        };
       });
     } catch {
       if (controller.signal.aborted) return;
@@ -132,7 +138,7 @@ export function RemoteConnect({
     } finally {
       if (!controller.signal.aborted) setLoadingRooms(false);
     }
-  }, [initialRoomCode, initialRoomId, signalingUrl]);
+  }, [signalingUrl]);
 
   useEffect(() => {
     void fetchRooms();
@@ -140,13 +146,8 @@ export function RemoteConnect({
   }, [fetchRooms]);
 
   useEffect(() => {
-    if (!selectedRoomId) return;
-    const selectedRoom = rooms.find((room) => room.roomId === selectedRoomId);
-    if (!selectedRoom) return;
-    if (selectedRoom.requiresPassword) {
+    if (selectedRoomId && rooms.some((room) => room.roomId === selectedRoomId && room.requiresPassword)) {
       passwordRef.current?.focus();
-    } else {
-      setPassword('');
     }
   }, [rooms, selectedRoomId]);
 
@@ -155,13 +156,13 @@ export function RemoteConnect({
   const isReady = !loadingRooms && !!selectedRoom && (!selectedRoom.requiresPassword || password.length > 0) && signalingUrl.length > 0;
 
   const handleSubmit = useCallback(() => {
-    if (!isReady || !selectedRoom) return;
+    if (!isReady || isConnecting || !selectedRoom) return;
     onConnect({
       signalingUrl,
       roomId: selectedRoom.roomId,
       password: selectedRoom.requiresPassword ? password : '',
     });
-  }, [isReady, onConnect, password, selectedRoom, signalingUrl]);
+  }, [isReady, isConnecting, onConnect, password, selectedRoom, signalingUrl]);
 
   return (
     <div className={styles.container}>
@@ -170,12 +171,13 @@ export function RemoteConnect({
         <p className={styles.subtitle}>{subtitle}</p>
 
         <div className={styles.urlField}>
-          <label className={styles.urlLabel}>Signaling Server</label>
+          <label className={styles.urlLabel} htmlFor="signaling-server">Signaling Server</label>
           <div className={styles.urlRow}>
             <input
               type="text"
+              id="signaling-server"
               value={signalingUrl}
-              onChange={(e) => setSignalingUrl(e.target.value)}
+              onChange={(e) => changeServer(e.target.value)}
               placeholder="wss://your-signaling-server.example/ws"
               className={styles.urlInput}
               disabled={isConnecting}
@@ -209,7 +211,11 @@ export function RemoteConnect({
                     key={room.roomId}
                     type="button"
                     className={`${styles.roomItem} ${selected ? styles.roomItemActive : ''}`}
-                    onClick={() => setSelectedRoomId(room.roomId)}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      if (selected) return;
+                      setSelection({ roomId: room.roomId, code: '', password: '', missing: false, autoSelect: false });
+                    }}
                     disabled={isConnecting}
                   >
                     <div>
@@ -227,17 +233,22 @@ export function RemoteConnect({
           </div>
         </div>
 
+        {selection.missing && (
+          <p role="status" className={styles.error}>The selected room is no longer available. Choose another room to continue.</p>
+        )}
+
         {selectedRoom && (
           <form className={styles.fieldStack} onSubmit={(e) => { e.preventDefault(); handleSubmit(); }} autoComplete="off">
-            <label className={styles.urlLabel}>
+            <label className={styles.urlLabel} htmlFor={selectedRoom.requiresPassword ? "room-password" : undefined}>
               {selectedRoom.requiresPassword ? 'Room Password' : 'Access'}
             </label>
             {selectedRoom.requiresPassword ? (
               <input
                 ref={passwordRef}
+                id="room-password"
                 type="password"
                 value={password}
-                onChange={(e) => setPassword(e.target.value)}
+                onChange={(e) => setSelection({ ...selection, password: e.target.value })}
                 placeholder={`Password for ${selectedRoom.roomName}`}
                 className={styles.urlInput}
                 disabled={isConnecting}
@@ -269,7 +280,7 @@ export function RemoteConnect({
         </div>
 
         {(roomsError || isConnectionFailure(connectionState)) && (
-          <p className={styles.error}>{roomsError || 'Connection failed. Check the room password and signaling server.'}</p>
+          <p role="alert" className={styles.error}>{roomsError || 'Connection failed. Check the room password and signaling server.'}</p>
         )}
       </div>
     </div>

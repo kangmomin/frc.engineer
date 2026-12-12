@@ -69,6 +69,7 @@ type peerMeta struct {
 	// Each DataChannel gets a serial send section. Pion channels can be touched
 	// by telemetry, request responses, and keepalive goroutines concurrently.
 	reliableSendMu sync.Mutex
+	result         resultDelivery
 	fastSendMu     sync.Mutex
 	negotiationMu  sync.Mutex
 	// Candidates are only passed to Pion after the current remote description,
@@ -104,6 +105,8 @@ type PeerManager struct {
 	fastChannels            map[string]*webrtc.DataChannel
 	peerViews               map[string]string // per-peer active view: "cockpit" or "qualifying"
 	peerMeta                map[string]*peerMeta
+	resultSession           uint64
+	resultFinal             bool
 	pendingPeers            map[string]uint64 // peer join → TURN-gated offer generation
 	nextPeerOfferGeneration uint64
 	pendingRemoteCandidates map[string][]pendingRemoteCandidate
@@ -767,6 +770,7 @@ func (pm *PeerManager) Close() {
 	for id, pc := range pm.peers {
 		peers = append(peers, pc)
 		if meta := pm.peerMeta[id]; meta != nil {
+			meta.result.reset()
 			if meta.requestCancel != nil {
 				meta.requestCancel()
 			}
@@ -1765,6 +1769,7 @@ func (pm *PeerManager) detachPeerLocked(peerID string) {
 	delete(pm.pendingPeers, peerID)
 	delete(pm.pendingRemoteCandidates, peerID)
 	if meta := pm.peerMeta[peerID]; meta != nil {
+		meta.result.reset()
 		if meta.requestCancel != nil {
 			meta.requestCancel()
 		}

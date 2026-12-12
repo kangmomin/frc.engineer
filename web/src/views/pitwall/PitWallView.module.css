@@ -15,24 +15,56 @@
   animation: pw-pulse 1.6s ease-in-out infinite;
 }
 
-/* 리더보드 행 → 드라이버 상세 모달 오픈 버튼 (목업 172; hover는 인라인 불가라 모듈로). */
-.openBtn {
-  margin-left: auto;
-  flex: none;
-  cursor: pointer;
-  font-family: var(--font-body);
-  font-weight: 700;
-  font-size: 8.5px;
-  letter-spacing: 0.06em;
-  padding: 3px 9px;
+.timingRow { padding: 1px 10px; }
+.driverButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 24px;
+  padding: 0;
+  background: none;
+  border: none;
   border-radius: 4px;
-  background: transparent;
-  color: var(--accent);
-  border: 1px solid var(--bg-panel-border);
+  font: 800 14px var(--font-racing);
+  cursor: pointer;
 }
-
-.openBtn:hover,
-.openBtn:focus-visible {
-  border-color: var(--accent);
-  background: rgba(0, 229, 255, 0.1);
+.driverButton:hover,
+.driverButton:focus-visible { background: rgba(0,229,255,.1); }
+.driverButton:focus-visible { outline: 2px solid var(--accent); }
+.driverName {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+.driverTeam, .aiLabel {
+  flex: none;
+  font: 700 10px var(--font-body);
+  color: var(--text-secondary);
+}
+.aiLabel { letter-spacing: .06em; }
+.driverArrow {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 18px;
+  line-height: 1;
+}
+@media (max-width: 1023px), (pointer: coarse) {
+  .timingRow { padding-block: 3px; }
+  .driverButton { min-height: 32px; }
+}
+.wheels {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+}
+@media (max-width: 550px) {
+  .wheels { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .tyreStrip > :first-child { max-width: 25%; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse { animation: none; }
 }

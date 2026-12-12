@@ -1,0 +1,62 @@
+[
+  {
+    "name": "race-clean-start",
+    "parts": [
+      {
+        "order": 1,
+        "bytes": 378333697,
+        "sha256": "54cadbe36ea11a16d67bc6ffd1d5679c0306fb68d2af13932dd31f176522477f"
+      },
+      {
+        "order": 2,
+        "bytes": 13944,
+        "sha256": "5d1a24c8d214815c064db32acba977cc209576f5cf0a89f0a3d42706fc77f810"
+      }
+    ]
+  },
+  {
+    "name": "race-edge-cases",
+    "parts": [
+      {
+        "order": 1,
+        "bytes": 182242343,
+        "sha256": "f87470a0078a8894acef2b7b3e3d991dff3b75a0d8aa12c9e0ef3b9c59b89a53"
+      },
+      {
+        "order": 2,
+        "bytes": 13944,
+        "sha256": "f06a5232196dd7c04b73078f93b2355818c4d5f01f925cf9c16fe848dc0b0b57"
+      }
+    ]
+  },
+  {
+    "name": "quali-full-session",
+    "parts": [
+      {
+        "order": 1,
+        "bytes": 221430853,
+        "sha256": "861e3d2742b08fd972442dc2726ca0fe4bc46550ad10c5a8503e2fd7adeaf6a5"
+      },
+      {
+        "order": 2,
+        "bytes": 47290,
+        "sha256": "19f35d603905130c5d3e55fe8103a08b9196e010c9c28ce722bbb3a74154ccde"
+      }
+    ]
+  },
+  {
+    "name": "quali-final-classification",
+    "parts": [
+      {
+        "order": 1,
+        "bytes": 130240400,
+        "sha256": "b1281ebeaeabd43cb0181915fe863f7aee91d38f7273aa6bb4cd3d9ebaac4357"
+      },
+      {
+        "order": 2,
+        "bytes": 314058,
+        "sha256": "5bfffc60c921cbaf1eec18d500e9fe9c31c967c35ce63a17b5a0c829ce29b2a1"
+      }
+    ]
+  }
+]

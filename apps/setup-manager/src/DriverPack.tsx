@@ -14,7 +14,7 @@ import { SenderSection } from "./sections/SenderSection";
 import { Sidebar, type NavItem } from "./shell/Sidebar";
 import { ScreenHeader, TopBar } from "./shell/TopBar";
 import styles from "./shell/shell.module.css";
-import { Button, Notice, Panel, StatusPill } from "./ui";
+import { Button, Hint, Modal, Notice, Panel, StatusPill } from "./ui";
 
 type SectionId = "sender" | "overlay" | "intercom" | "radio";
 
@@ -27,7 +27,7 @@ const SECTIONS: ReadonlyArray<NavItem<SectionId> & { title: string; detail: stri
 
 const WINDOW_TITLEBAR_INSET = window.electronAPI?.platform === "win32" ? 32 : 0;
 
-export function DriverPack() {
+export function DriverPack({ updating = false }: { updating?: boolean }) {
   const senderUrl = DEFAULT_SENDER_URL;
   const [section, setSection] = useState<SectionId>("sender");
 
@@ -35,7 +35,7 @@ export function DriverPack() {
   const engineerRadio = useEngineerRadio(senderUrl, driverIntercom.state);
   const { connected: senderConnected, status: senderStatus, session: liveSession, player: livePlayer, trackName } = useSenderConnection(senderUrl);
   const { gate: pairingGate, platformBaseUrl: pairingPlatformBaseUrl, markJustPaired } = usePairingGate(senderUrl, senderConnected, senderStatus);
-  const senderSettings = useSenderSettings(senderUrl);
+  const senderSettings = useSenderSettings(senderUrl, senderConnected);
   const overlay = useOverlayControls(senderUrl, senderStatus);
 
   const pairingGateActive = pairingGate === "unpaired";
@@ -60,11 +60,12 @@ export function DriverPack() {
   useEffect(() => {
     if (udpPortFocusRequest === 0 || section !== "sender") return;
     const input = udpPortInputRef.current;
-    if (!input) return;
+    if (!input || !senderSettings.canEdit) return;
     input.scrollIntoView({ block: "center" });
     input.focus();
     input.select();
-  }, [udpPortFocusRequest, section]);
+    setUdpPortFocusRequest(0);
+  }, [udpPortFocusRequest, section, senderSettings.canEdit]);
 
   // React 18: inert 프로퍼티가 없어 ref로 DOM 속성을 직접 set/remove
   useEffect(() => {
@@ -90,7 +91,7 @@ export function DriverPack() {
       <div ref={rootContentRef} className={styles.root}>
         {WINDOW_TITLEBAR_INSET ? (
           <div className={styles.titlebar} style={{ height: WINDOW_TITLEBAR_INSET }}>
-            F1 DRIVER PACK
+            MINMO DRIVER PACK
           </div>
         ) : null}
         <div className={styles.body}>
@@ -149,7 +150,23 @@ export function DriverPack() {
           </div>
         </div>
       </div>
-      {pairingGateActive ? <PairingGateModal senderUrl={senderUrl} platformBaseUrl={pairingPlatformBaseUrl} onPaired={markJustPaired} /> : null}
+      {!updating && (senderStatus?.configError ? (
+        <Modal label="Sender 설정 복구">
+          <Panel title="Sender 설정 복구">
+            <Notice tone="error">{senderStatus.configError}</Notice>
+            {senderSettings.storageInfo.effective && <Hint>저장 위치 · {senderSettings.storageInfo.effective}</Hint>}
+            {senderSettings.error && <Notice tone="error">{senderSettings.error}</Notice>}
+            {senderSettings.canRestart && (
+              <Button variant="go" busy={senderSettings.changingStorage} disabled={senderSettings.changingStorage}
+                onClick={() => void senderSettings.restartSender()}>
+                Sender 다시 시작
+              </Button>
+            )}
+          </Panel>
+        </Modal>
+      ) : pairingGateActive ? (
+        <PairingGateModal senderUrl={senderUrl} platformBaseUrl={pairingPlatformBaseUrl} onPaired={markJustPaired} />
+      ) : null)}
     </>
   );
 }

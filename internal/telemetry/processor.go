@@ -51,6 +51,9 @@ const (
 	maxRaceSummaryTimeline     = 20  // base Debrief.Timeline (broadcast + DataChannel)
 	maxRaceSummaryRichTimeline = 150 // Detail.Events (persisted rich summary only)
 	replayFrameIntervalMS      = 500
+	pitwallNormalInterval      = 250 * time.Millisecond
+	pitwallSlowInterval        = 500 * time.Millisecond
+	pitwallEarlyInterval       = 100 * time.Millisecond
 )
 
 // RaceSummarySaveCallback is invoked once per session on race-end events. detail
@@ -82,6 +85,8 @@ type Processor struct {
 	minInterval      time.Duration
 	lastSend         time.Time
 	lastPitwallSend  time.Time
+	lastEarlySend    time.Time
+	pendingLapChange bool
 	pitwallInterval  time.Duration // adaptive: 250ms (4Hz) ↔ 500ms (2Hz)
 	noDropStreak     int           // consecutive broadcasts without drops
 
@@ -91,6 +96,7 @@ type Processor struct {
 	latestLapData    *packets.LapData
 	latestHeader     *packets.PacketHeader
 	cacheSessionUID  uint64
+	lastLapInput     time.Time
 	cachePlayerIndex uint8
 	latestPlayerCT2  *packets.CarTelemetry2Data // 2026 Season Pack: 플레이어 Overtake/Active Aero 상태
 
@@ -109,6 +115,9 @@ type Processor struct {
 	// tick retries it as final (not mislabeled as a checkpoint). Guarded by
 	// raceSummaryMu; cleared on session change and on successful final save.
 	finalSavePending string
+	retryIdle        bool
+	snapshotSummary  RaceSummarySnapshot
+	summaryJobs      chan func()
 
 	// Checkpoint-save mode (sender only; cmd/server keeps legacy behavior).
 	// Must be set before Start — read without a mutex from the processor goroutine,
@@ -135,6 +144,7 @@ type Processor struct {
 	replayLastFrameTS int64
 	pitwallObserver   PitwallStateObserver
 	eventObserver     EventObserver
+	sessionObserver   func(uint64)
 
 	// Nickname ban gate (player-nickname hard ban)
 	banLookup        func(playerName string) bool
@@ -171,7 +181,7 @@ func NewProcessor(parser *udp.Parser, hub broadcast.Broadcaster, updateRateHz in
 		logger:           logger,
 		dashboardEnabled: true,
 		minInterval:      interval,
-		pitwallInterval:  250 * time.Millisecond,
+		pitwallInterval:  pitwallNormalInterval,
 		done:             make(chan struct{}),
 		captureRunID:     newCaptureRunID(),
 	}
@@ -239,6 +249,10 @@ func (p *Processor) SetPitwallStateObserver(observer PitwallStateObserver) {
 	p.pitwallObserver = observer
 	p.mu.Unlock()
 }
+
+// SetSessionObserver observes the first accepted packet for each nonzero session.
+// Install before Start. The previous session has already been finalized.
+func (p *Processor) SetSessionObserver(fn func(uint64)) { p.sessionObserver = fn }
 
 // SetEventObserver installs a callback for every parsed event packet. Must be
 // called before Start (same no-mutex happens-before as SetBanChecker). It is
@@ -352,6 +366,15 @@ const (
 // Start begins processing packets from the UDP listener
 func (p *Processor) Start(ctx context.Context, packets <-chan []byte) {
 	defer close(p.done)
+	drain := p.startSummaryWriter()
+	defer func() {
+		drain()
+		// A final write may have failed while shutdown was being requested.
+		// Retry after the worker exits, while the active snapshot still exists.
+		if p.checkpointSaves {
+			p.flushOnShutdown()
+		}
+	}()
 
 	updateHz := "unlimited"
 	p.mu.RLock()
@@ -369,17 +392,11 @@ func (p *Processor) Start(ctx context.Context, packets <-chan []byte) {
 	for {
 		select {
 		case <-ctx.Done():
-			if p.checkpointSaves {
-				p.flushOnShutdown()
-			}
 			p.logger.Info("telemetry processor shutting down")
 			return
 
 		case data, ok := <-packets:
 			if !ok {
-				if p.checkpointSaves {
-					p.flushOnShutdown()
-				}
 				return
 			}
 			p.processPacket(data)
@@ -399,12 +416,11 @@ func (p *Processor) idleCheck() {
 	if p.lastPacketAt.IsZero() || time.Since(p.lastPacketAt) < idleSaveAfter {
 		return
 	}
-	// Only save when something new arrived since the last successful checkpoint.
-	if !p.lastCheckpointAt.Before(p.lastPacketAt) {
+	p.raceSummaryMu.Lock()
+	if !p.lastCheckpointAt.Before(p.lastPacketAt) && !p.retryIdle && p.finalSavePending == "" {
+		p.raceSummaryMu.Unlock()
 		return
 	}
-
-	p.raceSummaryMu.Lock()
 	uid := p.raceSummarySession
 	saved := p.raceSummarySaved
 	pending := p.finalSavePending
@@ -445,6 +461,21 @@ func (p *Processor) flushOnShutdown() {
 	p.saveRaceSummary(uid, "shutdown", false)
 }
 
+// Only discrete changes to the player's lap deserve an early full snapshot.
+// Continuously varying timers, distances and gaps keep the usual 4 Hz pacing.
+func playerLapChanged(previous, current *packets.LapData) bool {
+	return previous == nil || previous.CurrentLapNum != current.CurrentLapNum ||
+		previous.LastLapTimeInMS != current.LastLapTimeInMS ||
+		previous.PitStatus != current.PitStatus || previous.NumPitStops != current.NumPitStops ||
+		previous.CurrentLapInvalid != current.CurrentLapInvalid || previous.Penalties != current.Penalties ||
+		previous.ResultStatus != current.ResultStatus
+}
+
+func (p *Processor) canAdvancePitwall(now time.Time) bool {
+	return p.pendingLapChange && p.pitwallInterval == pitwallNormalInterval &&
+		now.Sub(p.lastPitwallSend) >= pitwallEarlyInterval && now.Sub(p.lastEarlySend) >= time.Second
+}
+
 // processPacket parses and processes a single UDP packet
 func (p *Processor) processPacket(data []byte) {
 	parsed, err := p.parser.Parse(data)
@@ -457,6 +488,10 @@ func (p *Processor) processPacket(data []byte) {
 		return
 	}
 
+	if parsed.FinalLapCounts != nil {
+		p.pitwallManager.observeClassification(parsed.Header.SessionUID, parsed.FinalLapCounts)
+		return
+	}
 	if parsed.Header.SessionUID != 0 {
 		// Idle-save clock (Start-goroutine-owned). Only UID-bearing packets count —
 		// stray/unset-UID artifacts must not suppress the idle checkpoint.
@@ -473,7 +508,9 @@ func (p *Processor) processPacket(data []byte) {
 	if uid := parsed.Header.SessionUID; (uid != 0 && uid != p.cacheSessionUID) || parsed.Header.PlayerCarIndex != p.cachePlayerIndex {
 		if uid != 0 {
 			p.cacheSessionUID = uid
+			p.lastLapInput = time.Time{}
 		}
+		p.pendingLapChange = false
 		p.cachePlayerIndex = parsed.Header.PlayerCarIndex
 		p.latestTelemetry, p.latestLapData, p.latestHeader, p.latestPlayerCT2 = nil, nil, nil, nil
 	}
@@ -593,6 +630,9 @@ func (p *Processor) processPacket(data []byte) {
 			p.mu.Unlock()
 			p.deltaCalculator.UpdateWithTelemetry(parsed.Header, playerLapData, telemetry)
 			p.mu.Lock()
+			if parsed.Header.SessionUID != 0 && playerLapChanged(p.latestLapData, playerLapData) {
+				p.pendingLapChange = true
+			}
 			p.latestLapData = playerLapData
 			p.latestHeader = parsed.Header
 		}
@@ -606,16 +646,30 @@ func (p *Processor) processPacket(data []byte) {
 	}
 
 	now := time.Now()
+	if parsed.LapData != nil && parsed.Header.SessionUID != 0 {
+		p.lastLapInput = now
+	}
 	var (
 		pitwallState    *dto.PitwallState
 		pitwallObserver PitwallStateObserver
 		dashData        *dto.Dashboard
 	)
 
-	// Broadcast pitwallState at adaptive rate (4Hz ↔ 2Hz based on congestion)
-	if now.Sub(p.lastPitwallSend) >= p.pitwallInterval && p.pitwallManager.HasData() {
+	// Coalesce changes within a burst. Advance at most one snapshot per
+	// second, and never increase traffic when the channel is congested.
+	due := now.Sub(p.lastPitwallSend) >= p.pitwallInterval
+	if (due || p.canAdvancePitwall(now)) && p.pitwallManager.HasData() {
+		if !due {
+			p.lastEarlySend = now
+		}
+		p.pendingLapChange = false
 		p.lastPitwallSend = now
 		pitwallState = p.pitwallManager.BuildState()
+		if p.lastLapInput.IsZero() {
+			pitwallState.LapInputAgeMS = -1
+		} else {
+			pitwallState.LapInputAgeMS = now.Sub(p.lastLapInput).Milliseconds()
+		}
 		pitwallObserver = p.pitwallObserver
 	}
 
@@ -647,12 +701,12 @@ func (p *Processor) processPacket(data []byte) {
 			// Adaptive rate: slow down if ≥25% peers dropping, speed up when clear
 			if cr, ok := p.hub.(broadcast.CongestionReporter); ok {
 				if cr.DropRatio() >= 0.25 {
-					p.pitwallInterval = 500 * time.Millisecond
+					p.pitwallInterval = pitwallSlowInterval
 					p.noDropStreak = 0
 				} else {
 					p.noDropStreak++
-					if p.noDropStreak >= 8 && p.pitwallInterval > 250*time.Millisecond {
-						p.pitwallInterval = 250 * time.Millisecond
+					if p.noDropStreak >= 8 && p.pitwallInterval > pitwallNormalInterval {
+						p.pitwallInterval = pitwallNormalInterval
 					}
 				}
 			}
@@ -891,8 +945,12 @@ func (p *Processor) observeSessionUID(sessionUID uint64) {
 		p.raceSummaryRichEventsSeen = 0
 		p.raceSummaryRichEventsDropped = 0
 		p.finalSavePending = ""
+		p.retryIdle = false
 	}
 	p.raceSummaryMu.Unlock()
+	if changed && p.sessionObserver != nil {
+		p.sessionObserver(sessionUID)
+	}
 	// 랩 다이내믹스 누적치의 세션 전환 리셋은 pitwallManager.noteSessionLocked이
 	// 매 Update 경로에서 SessionUID 변경 시 수행하므로 여기서 별도 호출하지 않는다.
 }
@@ -1046,7 +1104,7 @@ func (p *Processor) saveRaceSummary(sessionUID uint64, trigger string, markSaved
 	p.observeSessionUID(sessionUID)
 
 	p.raceSummaryMu.Lock()
-	if !p.raceSummaryEnabled || p.raceSummarySave == nil || p.raceSummarySaved || p.raceSummarySession != sessionUID {
+	if !p.raceSummaryEnabled || (p.raceSummarySave == nil && p.snapshotSummary == nil) || p.raceSummarySaved || p.raceSummarySession != sessionUID {
 		p.raceSummaryMu.Unlock()
 		return false
 	}
@@ -1058,7 +1116,9 @@ func (p *Processor) saveRaceSummary(sessionUID uint64, trigger string, markSaved
 	richEventsDropped := p.raceSummaryRichEventsDropped
 	if markSaved {
 		p.raceSummarySaved = true
+		p.finalSavePending = ""
 	}
+	p.retryIdle = false
 	p.raceSummaryMu.Unlock()
 
 	// Gather rich, player-centric inputs after BuildState releases the lock (this
@@ -1066,11 +1126,12 @@ func (p *Processor) saveRaceSummary(sessionUID uint64, trigger string, markSaved
 	state := p.pitwallManager.BuildState()
 	playerIdx := state.PlayerIndex
 	detail := &dto.RaceDetailInput{
-		PlayerLaps:      p.pitwallManager.PlayerLapTimings(playerIdx),
-		PlayerSetup:     p.pitwallManager.PlayerSetup(playerIdx),
-		RichEvents:      richEvents,
-		CaptureStartLap: p.pitwallManager.CaptureStartLap(),
-		FinalizeTrigger: trigger,
+		PlayerLaps:         p.pitwallManager.PlayerLapTimings(playerIdx),
+		CompletedLapsByCar: p.pitwallManager.completedLapsByCar(),
+		PlayerSetup:        p.pitwallManager.PlayerSetup(playerIdx),
+		RichEvents:         richEvents,
+		CaptureStartLap:    p.pitwallManager.CaptureStartLap(),
+		FinalizeTrigger:    trigger,
 	}
 	outline, sourcePoints := p.pitwallManager.AnalysisTrackOutline()
 	provenance := p.pitwallManager.CaptureProvenance()
@@ -1086,28 +1147,15 @@ func (p *Processor) saveRaceSummary(sessionUID uint64, trigger string, markSaved
 	provenance.TrackOutlineSourcePoints = sourcePoints
 	detail.TrackOutline = outline
 	detail.PrivateCapture = &dto.RacePrivateCapture{RunID: p.captureRunID, Provenance: provenance, Strategy: p.strategyEvidence.snapshot(sessionUID)}
-	if err := save(sessionUID, counts, timeline, state, detail); err != nil {
-		p.logger.Error("failed to save race summary", "sessionUID", sessionUID, "trigger", trigger, "error", err)
-		if markSaved {
-			p.raceSummaryMu.Lock()
-			if p.raceSummarySession == sessionUID {
-				p.raceSummarySaved = false
-				p.finalSavePending = trigger
-			}
-			p.raceSummaryMu.Unlock()
-		}
-		return false
+	job := func() error { return save(sessionUID, counts, timeline, state, detail) }
+	if p.snapshotSummary != nil {
+		job = p.snapshotSummary(sessionUID, counts, timeline, state, detail)
 	}
-
-	if markSaved {
-		p.raceSummaryMu.Lock()
-		if p.raceSummarySession == sessionUID {
-			p.finalSavePending = ""
-		}
-		p.raceSummaryMu.Unlock()
+	if p.summaryJobs != nil && p.snapshotSummary != nil {
+		p.summaryJobs <- func() { p.writeSummary(sessionUID, trigger, markSaved, job) }
+		return true
 	}
-	p.logger.Info("race summary saved", "sessionUID", sessionUID, "trigger", trigger, "final", markSaved)
-	return true
+	return p.writeSummary(sessionUID, trigger, markSaved, job)
 }
 
 func copyPitwallForReplay(src *dto.PitwallState) *dto.PitwallState {

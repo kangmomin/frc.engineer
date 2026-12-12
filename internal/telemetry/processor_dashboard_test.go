@@ -175,3 +175,70 @@ func BenchmarkProcessorDashboard(b *testing.B) {
 		})
 	}
 }
+
+func TestPriorityLapChangesKeepBackpressure(t *testing.T) {
+	previous := packets.LapData{CurrentLapNum: 3, CurrentLapTimeInMS: 200, LapDistance: 12}
+	next := previous
+	next.CurrentLapTimeInMS += 17
+	next.LapDistance++
+	next.DeltaToCarInFrontMSPart++
+	if playerLapChanged(&previous, &next) {
+		t.Fatal("continuous telemetry must not advance a full snapshot")
+	}
+	for _, change := range []func(*packets.LapData){
+		func(d *packets.LapData) { d.CurrentLapNum++ },
+		func(d *packets.LapData) { d.LastLapTimeInMS = 81501 },
+		func(d *packets.LapData) { d.PitStatus = 1 },
+		func(d *packets.LapData) { d.NumPitStops++ },
+		func(d *packets.LapData) { d.CurrentLapInvalid = 1 },
+		func(d *packets.LapData) { d.Penalties = 3 },
+		func(d *packets.LapData) { d.ResultStatus = 3 },
+	} {
+		changed := next
+		change(&changed)
+		if !playerLapChanged(&previous, &changed) {
+			t.Fatalf("missed lap transition: %+v", changed)
+		}
+	}
+	now := time.Unix(1, 0)
+	p := &Processor{lastPitwallSend: now, pitwallInterval: pitwallNormalInterval}
+	if p.canAdvancePitwall(now.Add(150 * time.Millisecond)) {
+		t.Fatal("no discrete change")
+	}
+	p.pendingLapChange = true
+	if p.canAdvancePitwall(now.Add(99*time.Millisecond)) || !p.canAdvancePitwall(now.Add(100*time.Millisecond)) {
+		t.Fatal("early snapshot spacing")
+	}
+	p.lastEarlySend = now
+	if p.canAdvancePitwall(now.Add(150 * time.Millisecond)) {
+		t.Fatal("early snapshot burst")
+	}
+	p.lastEarlySend = time.Time{}
+	p.pitwallInterval = pitwallSlowInterval
+	if p.canAdvancePitwall(now.Add(200 * time.Millisecond)) {
+		t.Fatal("must not accelerate during congestion")
+	}
+}
+
+func TestPitEntryReachesNextSnapshot(t *testing.T) {
+	hub := &dashboardTestHub{}
+	p := NewProcessor(udp.NewParser(testLogger()), hub, 0, testLogger(), nil)
+	p.SetDashboardEnabled(false)
+	dashboardFixture(t, p)
+	p.pendingLapChange = false
+	p.lastEarlySend = time.Time{}
+	laps := make([]packets.LapData, 22)
+	laps[0] = *p.latestLapData
+	laps[0].PitStatus = 1
+	raw := dashboardPacket(t, 2, laps, 255, 255)
+	before := hub.pitwall
+	p.lastPitwallSend = time.Now().Add(-150 * time.Millisecond)
+	p.processPacket(raw)
+	if hub.pitwall != before+1 || p.pendingLapChange || p.lastEarlySend.IsZero() {
+		t.Fatalf("pit entry was not delivered promptly, states %d -> %d", before, hub.pitwall)
+	}
+	p.processPacket(raw)
+	if hub.pitwall != before+1 || p.pendingLapChange {
+		t.Fatal("unchanged lap forced a second snapshot")
+	}
+}

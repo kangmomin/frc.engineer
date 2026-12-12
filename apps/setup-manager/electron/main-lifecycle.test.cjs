@@ -292,6 +292,24 @@ test('a crashed Sender is restarted with backoff, then the user is alerted', asy
   assert.equal(main.respawnTimer()?.ms, 1000);
 });
 
+test('failed spawn without exit frees the slot and retries exactly once', (t) => {
+  const main = mainProcess(t);
+  const child = main.children[0];
+  child.pid = undefined;
+  child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+  const timer = main.respawnTimer();
+  assert.equal(timer?.ms, 1000);
+  main.timers.delete(timer);
+  timer.callback();
+  assert.equal(main.children.length, 2);
+  child.exit(1); // a late event must not displace the new process
+  assert.equal(main.respawnTimer(), undefined);
+  main.children[1].emit('error', new Error('operation failed on a running process'));
+  assert.equal(main.respawnTimer(), undefined);
+  main.children[1].exit(2);
+  assert.equal(main.respawnTimer()?.ms, 3000);
+});
+
 test('a clean Sender exit (tray Quit) is not restarted', (t) => {
   const main = mainProcess(t);
   main.children[0].exit(0);

@@ -1,3 +1,11 @@
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 800;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* Driver Pack 전역 — 색 변수는 ui/theme.ts가 hub 팔레트로 :root에 넣는다. */
 :root {
   --font-sans: 'IBM Plex Sans KR', system-ui, sans-serif;

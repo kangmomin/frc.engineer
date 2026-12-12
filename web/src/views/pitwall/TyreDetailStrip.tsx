@@ -1,3 +1,4 @@
+import styles from './PitWallView.module.css';
 import type { TyreDetailVM } from './derive/tyreDetail';
 
 const raceFont: React.CSSProperties = { fontFamily: 'var(--font-racing)', fontWeight: 700 };
@@ -11,7 +12,7 @@ export interface TyreDetailStripProps {
  * VM-only pure component. */
 export function TyreDetailStrip({ detail, driverName }: TyreDetailStripProps) {
   return (
-    <section
+    <section className={styles.tyreStrip}
       aria-label="Player tyre wear and temperature"
       style={{
         flex: 'none',
@@ -28,7 +29,7 @@ export function TyreDetailStrip({ detail, driverName }: TyreDetailStripProps) {
         Tyres
         <span style={{ display: 'block', fontSize: 9, color: 'var(--text-secondary)', letterSpacing: '.02em', textTransform: 'none' }}>{driverName}</span>
       </div>
-      <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 9 }}>
+      <div className={styles.wheels}>
         {detail.wheels.map((w) => (
           <div
             key={w.label}

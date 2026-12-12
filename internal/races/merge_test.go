@@ -362,3 +362,56 @@ func TestNormalizedIncidentKeyDeduplicatesCollisionPairs(t *testing.T) {
 		t.Fatalf("normalized collisions = %v, want canonical unique pairs", key.Collisions)
 	}
 }
+
+func TestRestartedEventCountersKeepEarlierRunsAcrossCheckpoints(t *testing.T) {
+	dir := t.TempDir()
+	store, err := NewFileStorage(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(run string, seen, lost int) *RaceSummary {
+		return &RaceSummary{ID: "race-42", SessionUID: 42,
+			PrivateCapture: &dto.RacePrivateCapture{RunID: run, Provenance: dto.RaceCaptureProvenance{
+				EventsCaptureActive: true, EventsSeen: seen, EventsBufferDropped: lost,
+			}}}
+	}
+	for _, step := range []struct {
+		run                              string
+		seen, lost, totalSeen, totalLost int
+	}{
+		{"A", 150, 3, 150, 3},
+		{"B", 10, 1, 160, 4},
+		{"B", 30, 2, 180, 5},
+		{"B", 30, 2, 180, 5},
+		{"C", 5, 0, 185, 5},
+		{"C", 205, 15, 385, 20},
+	} {
+		next := build(step.run, step.seen, step.lost)
+		if _, err := store.SaveAdopted(next); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := store.Load(next.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := saved.PrivateCapture.Provenance
+		if got.EventsSeen != step.totalSeen || got.EventsBufferDropped != step.totalLost {
+			t.Fatalf("run %s after %d events: got %d/%d want %d/%d", step.run, step.seen, got.EventsSeen, got.EventsBufferDropped, step.totalSeen, step.totalLost)
+		}
+	}
+}
+
+func TestRetryingSameAdoptedSnapshotDoesNotDoubleEarlierRun(t *testing.T) {
+	capture := func(run string) *RaceSummary {
+		return &RaceSummary{PrivateCapture: &dto.RacePrivateCapture{RunID: run, Provenance: dto.RaceCaptureProvenance{
+			EventsSeen: 20, EventsBufferDropped: 1,
+		}}}
+	}
+	prev, next := capture("A"), capture("B")
+	MergeAdoptedSummary(prev, next)
+	// A write can fail after adoption and before the new manifest is committed.
+	MergeAdoptedSummary(prev, next)
+	if got := next.PrivateCapture.Provenance; got.EventsSeen != 40 || got.EventsBufferDropped != 2 {
+		t.Fatalf("retry counted prior run twice: %+v", got)
+	}
+}

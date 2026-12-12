@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { projectTyreWear } from '../../components/cockpit/tyrePrediction';
+import { projectionLaps, projectTyreWear } from '../../components/cockpit/tyrePrediction';
 import { getWearStatusColor, TYRE_WEAR_THRESHOLDS } from '../../constants/tyreCompounds';
 import { PanelTitle } from '../../ui';
 import type { DriverInfo } from '../../types/telemetry';
@@ -10,8 +10,6 @@ const AHEAD_MIN = 0;
 const AHEAD_MAX = 60;
 const TARGET_MIN = 1;
 const TARGET_MAX = 200;
-const DEFAULT_AHEAD_LAPS = 5;
-const DEFAULT_TARGET_OFFSET = 10;
 
 /** legacy 임계(TYRE_WEAR_THRESHOLDS) 재사용 — OK/Fair/High Deg/Cliff 라벨은 신규, 색은 getWearStatusColor 그대로. */
 function wearStatus(wearPercent: number): { label: string; color: string } {
@@ -28,11 +26,12 @@ function wearStatus(wearPercent: number): { label: string; color: string } {
  * 내부 연산에만 쓰여 컨테이너로 끌어올릴 이유가 없다(Spec의 view-model-props 원칙에 대한
  * 좁은 예외, 최종 보고에 기록).
  */
-export function TyrePredictorPanel({ player }: { player: DriverInfo | null }) {
-  const [aheadN, setAheadN] = useState(DEFAULT_AHEAD_LAPS);
+export function TyrePredictorPanel({ player, finishLap }: { player: DriverInfo | null; finishLap?: number }) {
+  const [ahead, setAheadN] = useState<number | null>(null);
   const [targetLap, setTargetLap] = useState<number | null>(null);
 
-  if (!player || player.tireAge <= 0) {
+  const wear = player ? averageWear(player) : null;
+  if (!player || !(player.tireAge > 0) || wear == null) {
     return (
       <div style={{ background: 'var(--bg-panel)', border: '1px solid var(--bg-panel-border)', borderRadius: 'var(--radius-lg)', padding: 11, display: 'flex', flexDirection: 'column', gap: 9 }}>
         <PanelTitle title="Tyre Predictor" tone="tertiary" detail="—" />
@@ -41,9 +40,9 @@ export function TyrePredictorPanel({ player }: { player: DriverInfo | null }) {
     );
   }
 
-  const wear = averageWear(player) ?? 0;
   const age = player.tireAge;
-  const effectiveTarget = targetLap ?? clamp(player.currentLapNum + DEFAULT_TARGET_OFFSET, TARGET_MIN, TARGET_MAX);
+  const { aheadLaps: aheadN, targetLap: effectiveTarget, pastFinish } =
+    projectionLaps(player.currentLapNum, finishLap, ahead, targetLap);
 
   const aheadLap = player.currentLapNum + aheadN;
   const aheadProjection = projectTyreWear(wear, age, aheadN);
@@ -70,7 +69,7 @@ export function TyrePredictorPanel({ player }: { player: DriverInfo | null }) {
           max={AHEAD_MAX}
           onChange={(e) => {
             const v = parseInt(e.target.value, 10);
-            setAheadN(Number.isNaN(v) ? 0 : clamp(v, AHEAD_MIN, AHEAD_MAX));
+            setAheadN(Number.isNaN(v) ? null : clamp(v, AHEAD_MIN, AHEAD_MAX));
           }}
           style={{ width: 46, background: 'rgba(0,0,0,.4)', border: '1px solid var(--bg-panel-border)', borderRadius: 4, color: 'var(--text-primary)', fontFamily: 'var(--font-racing)', fontWeight: 700, fontSize: 13, padding: '3px 4px', textAlign: 'center' }}
         />
@@ -91,7 +90,7 @@ export function TyrePredictorPanel({ player }: { player: DriverInfo | null }) {
           max={TARGET_MAX}
           onChange={(e) => {
             const v = parseInt(e.target.value, 10);
-            setTargetLap(Number.isNaN(v) ? player.currentLapNum : clamp(v, TARGET_MIN, TARGET_MAX));
+            setTargetLap(Number.isNaN(v) ? null : clamp(v, TARGET_MIN, TARGET_MAX));
           }}
           style={{ width: 46, background: 'rgba(0,0,0,.4)', border: '1px solid var(--bg-panel-border)', borderRadius: 4, color: 'var(--text-primary)', fontFamily: 'var(--font-racing)', fontWeight: 700, fontSize: 13, padding: '3px 4px', textAlign: 'center' }}
         />
@@ -103,6 +102,11 @@ export function TyrePredictorPanel({ player }: { player: DriverInfo | null }) {
           {targetPast ? 'Past' : targetSt.label}
         </span>
       </div>
+      {pastFinish && (
+        <small role="status" style={{ color: 'var(--accent-soft)' }}>
+          Projection extends beyond the finish at lap {finishLap}.
+        </small>
+      )}
     </div>
   );
 }

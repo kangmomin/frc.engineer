@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { projectTyreWear, tyreWearPerLap } from './tyrePrediction';
+import { projectionLaps, projectTyreWear, tyreWearPerLap } from './tyrePrediction';
 
 describe('tyreWearPerLap', () => {
   it('스틴트 누적 평균 마모율을 계산한다', () => {
@@ -57,5 +57,19 @@ describe('projectTyreWear', () => {
   it('소수 마모율을 반올림한다', () => {
     // wear=33, tireAge=10 → 3.3%/lap, 3랩 뒤 = 33 + 9.9 = 42.9 → absolute 43, delta round(9.9)=10
     expect(projectTyreWear(33, 10, 3)).toEqual({ absolute: 43, delta: 10 });
+  });
+});
+
+describe('projectionLaps', () => {
+  it('caps automatic defaults at the finish and keeps explicit what-if inputs', () => {
+    expect(projectionLaps(44, 53, null, null)).toEqual({ aheadLaps: 5, targetLap: 53, pastFinish: false });
+    expect(projectionLaps(53, 53, null, null)).toEqual({ aheadLaps: 0, targetLap: 53, pastFinish: false });
+    expect(projectionLaps(51, 53, 6, 61)).toEqual({ aheadLaps: 6, targetLap: 61, pastFinish: true });
+    expect(projectionLaps(51, 53, null, 44)).toEqual({ aheadLaps: 2, targetLap: 44, pastFinish: false });
+  });
+  it('preserves the open-session horizon if distance is missing', () => {
+    for (const finish of [0, undefined, NaN]) {
+      expect(projectionLaps(44, finish, null, null)).toEqual({ aheadLaps: 5, targetLap: 54, pastFinish: false });
+    }
   });
 });

@@ -3,7 +3,9 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('electronAPI', {
   platform: process.platform,
   onUpdateStatus: (callback) => {
-    ipcRenderer.on('update-status', (_event, data) => callback(data));
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('update-status', listener);
+    return () => ipcRenderer.removeListener('update-status', listener);
   },
   getUpdateStatus: () => ipcRenderer.invoke('get-update-status'),
   installUpdate: () => {

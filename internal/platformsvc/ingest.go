@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -1253,25 +1254,34 @@ func (s *Store) IngestRace(ctx context.Context, accountID string, req UploadRequ
 
 	var best uint32
 	validCount := 0
+	// validateUpload bounds this to 1..500 laps (at most 4,000 parameters).
+	// Only the placeholder numbers enter the SQL text. Keep validation and the
+	// parent race, laps and optional detail writes in the same transaction.
+	var insert strings.Builder
+	insert.Grow(140 + len(req.Laps)*50)
+	insert.WriteString(`INSERT INTO platform.laps
+		(race_id, lap_number, lap_ms, s1_ms, s2_ms, s3_ms, tyre, valid) VALUES `)
+	args := make([]any, 0, len(req.Laps)*8)
 	for _, lp := range req.Laps {
 		sv := validateLap(lp, minMs, maxMs)
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO platform.laps
-			    (race_id, lap_number, lap_ms, s1_ms, s2_ms, s3_ms, tyre, valid)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			raceID, lp.LapNumber, lp.LapMs, lp.S1Ms, lp.S2Ms, lp.S3Ms, lp.Tyre, sv,
-		); err != nil {
-			if isUniqueViolation(err) { // duplicate lap_number (validateUpload backstop)
-				return nil, ErrBadUpload
-			}
-			return nil, fmt.Errorf("platformsvc: insert lap: %w", err)
+		n := len(args)
+		if n != 0 {
+			insert.WriteByte(',')
 		}
+		fmt.Fprintf(&insert, "($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)", n+1, n+2, n+3, n+4, n+5, n+6, n+7, n+8)
+		args = append(args, raceID, lp.LapNumber, lp.LapMs, lp.S1Ms, lp.S2Ms, lp.S3Ms, lp.Tyre, sv)
 		if sv {
 			validCount++
 			if best == 0 || lp.LapMs < best {
 				best = lp.LapMs
 			}
 		}
+	}
+	if _, err := tx.Exec(ctx, insert.String(), args...); err != nil {
+		if isUniqueViolation(err) { // duplicate lap_number (validateUpload backstop)
+			return nil, ErrBadUpload
+		}
+		return nil, fmt.Errorf("platformsvc: insert laps: %w", err)
 	}
 	plausible := validCount > 0
 

@@ -1,9 +1,9 @@
 import { createRoot } from 'react-dom/client';
 import { RaceArchiveDrawer } from './races/RaceArchiveDrawer';
-import type { RaceArchiveDataSource } from './races/replayArchive';
+import type { RaceArchiveDataSource, ReplayBundle } from './races/replayArchive';
 import { RemoteConnect } from './remote/RemoteConnect';
 import { useTelemetryStore } from '../store/telemetryStore';
-import type { ReplayFrame, ReplayStreamMeta } from '../types/telemetry';
+import type { ReplayFrame } from '../types/telemetry';
 
 const wait = () => new Promise<void>((resolve) => window.setTimeout(resolve, 10));
 
@@ -109,6 +109,10 @@ async function roomRequests(): Promise<void> {
     check(joined.current !== null && joined.current.roomId === 'second' && joined.current.password === 'secret'
       && joined.current.signalingUrl === 'wss://b.invalid/ws', 'Same-server refresh lost selection/password.');
 
+    button(container, 'B First').click();
+    await until(() => button(container, 'B First').getAttribute('aria-pressed') === 'true', 'Locked room did not change.');
+    check(container.querySelector<HTMLInputElement>('input[type=password]')?.value === '' && button(container, 'Join Room').disabled,
+      'A new room inherited the last password.');
     button(container, 'Refresh').click();
     await until(() => requests.length === 4, 'Second refresh did not start.');
     render('wss://c.invalid/ws');
@@ -135,9 +139,18 @@ async function roomRequests(): Promise<void> {
 
     render('wss://d.invalid/ws');
     await until(() => requests.length === 7, 'Unmount request did not start.');
+    requests[6].resolve(new Response(JSON.stringify(rooms('D').slice(0, 1))));
+    await until(() => container.textContent!.includes('no longer available'), 'Missing invitation was not reported.');
+    check(button(container, 'Join Room').disabled && !container.querySelector('input[type=password]'),
+      'An expired invitation selected another room.');
+    button(container, 'D First').click();
+    await until(() => Boolean(container.querySelector('input[type=password]')), 'Explicit room choice was ignored.');
+    check(button(container, 'Join Room').disabled, 'Expired invitation password leaked into another room.');
+    button(container, 'Refresh').click();
+    await until(() => requests.length === 8, 'Unmount refresh did not start.');
     root.unmount();
-    check(requests[6].signal?.aborted, 'Unmount did not cancel the request.');
-    respond(6, 'Unmounted');
+    check(requests[7].signal?.aborted, 'Unmount did not cancel the request.');
+    respond(7, 'Unmounted');
     await wait();
     check(container.childElementCount === 0, 'Late unmounted response rendered UI.');
   } finally {
@@ -148,16 +161,24 @@ async function roomRequests(): Promise<void> {
 }
 
 async function replaySourceOrdering(): Promise<void> {
+  let listCount = 0;
   const container = document.createElement('div'); document.body.append(container);
   const root = createRoot(container);
-  const pending = new Map<string, { signal?: AbortSignal; resolve: (bundle: { meta: ReplayStreamMeta | null; frames: ReplayFrame[] }) => void }>();
+  const pending = new Map<string, {
+    signal?: AbortSignal;
+    progress?: (bundle: ReplayBundle) => void;
+    resolve: (bundle: ReplayBundle) => void;
+  }>();
   const source: RaceArchiveDataSource = {
-    listRaces: async () => ['A', 'B', 'C'].map((id) => ({
-      id, savedAtLocal: '2026-09-06', trackName: `Track ${id}`, sessionType: 'Race', playerName: id,
-      finalPosition: 1, fileSizeBytes: 100, dataStorageMode: 'advanced', hasReplay: true,
-    })),
+    listRaces: async () => {
+      listCount++;
+      return ['A', 'B', 'C'].map((id) => ({
+        id, savedAtLocal: '2026-09-06', trackName: `Track ${id}`, sessionType: 'Race', playerName: id,
+        finalPosition: 1, fileSizeBytes: 100, dataStorageMode: 'advanced', hasReplay: true,
+      }));
+    },
     loadSummary: async () => { throw new Error('Replay must not load a summary.'); },
-    loadReplay: (id, signal) => new Promise((resolve) => { pending.set(id, { signal, resolve }); }),
+    loadReplay: (id, signal, progress) => new Promise((resolve) => { pending.set(id, { signal, progress, resolve }); }),
   };
   const frame = (id: string): ReplayFrame => ({
     timestamp: 1,
@@ -177,8 +198,28 @@ async function replaySourceOrdering(): Promise<void> {
   try {
     root.render(<RaceArchiveDrawer dataSource={source} onClose={() => {}} />);
     await select('A', false);
-    pending.get('A')!.resolve({ meta: null, frames: [frame('A')] });
+    const bundle: ReplayBundle = { meta: { type: 'meta', frameIntervalMs: 40 }, frames: [frame('A'), frame('A')] };
+    pending.get('A')!.progress?.(bundle);
     await until(() => useTelemetryStore.getState().replayContext?.sourceId === 'A', 'Archive A was not displayed.');
+    check(container.textContent!.includes('Frame 1 / 2 · Streaming'), 'First frames were blocked by the remaining download.');
+    button(container, 'Play').click();
+    await until(() => useTelemetryStore.getState().replayContext?.index === 1, 'Cannot play a partial timeline.');
+    button(container, 'Pause').click();
+    bundle.frames.push(frame('A'));
+    pending.get('A')!.resolve(bundle);
+    await until(() => container.textContent!.includes('Frame 2 / 3'), 'Completion rewound the partial timeline.');
+    check(!container.textContent!.includes('Streaming'), 'Did not finish the stream.');
+    const firstDownload = pending.get('A');
+    button(container, 'Archive').click();
+    await until(() => !!container.querySelector('dialog[open]'), 'Archive is not modal.');
+    check(container.querySelector('dialog')!.contains(document.activeElement), 'Focus remained behind the archive.');
+    button(container, 'Refresh').click();
+    await until(() => listCount === 2, 'Refresh did not request the new list.');
+    await wait();
+    button(container, 'Resume Replay').click();
+    await wait();
+    check(firstDownload === pending.get('A') && !firstDownload?.signal?.aborted, 'List refresh restarted playback.');
+    check(useTelemetryStore.getState().replayContext?.index === 1, 'Refresh rewound playback.');
     await select('B');
     await wait();
     check(seen.every((item) => item.source === item.uid), 'Pending B relabeled loaded A frames as B.');
@@ -186,6 +227,8 @@ async function replaySourceOrdering(): Promise<void> {
     check(pending.get('B')!.signal?.aborted, 'Archive switch did not cancel B.');
     pending.get('C')!.resolve({ meta: null, frames: [frame('C')] });
     await until(() => useTelemetryStore.getState().replayContext?.sourceId === 'C', 'Archive C was not displayed.');
+    pending.get('B')!.progress?.({ meta: null, frames: [frame('B')] });
+    await wait();
     pending.get('B')!.resolve({ meta: null, frames: [frame('B')] });
     await wait();
     check(useTelemetryStore.getState().replayContext?.sourceId === 'C', 'Late B replaced C.');
@@ -197,5 +240,5 @@ export async function run(): Promise<string> {
   await replayRetry();
   await replaySourceOrdering();
   await roomRequests();
-  return 'PASS: real Chrome/React replay retry/provenance, room response ordering, refresh, stale errors/loading, invalid URL and unmount.';
+  return 'PASS: real Chrome/React progressive replay, retry/provenance, isolated room passwords, expired invites, response ordering, refresh, stale errors/loading, invalid URL and unmount.';
 }

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"frc.engineer/internal/packets"
@@ -28,17 +27,18 @@ import (
 // the server's Duplicate response equivalent to "this exact content is stored".
 //
 // Sidecar: data/races/<id>.uploaded — ignored by races.FileStorage.List (it only
-// reads *.json). Machine-global semantics: it does not distinguish the paired
-// account, so re-pairing to another account will not re-upload old races.
+// reads *.json). Owner-only entries are mutable checkpoints. Missing or legacy
+// owner metadata requires an explicit manual upload, never an automatic sweep.
 
 // uploadSidecar is the durable per-race upload state.
 type uploadSidecar struct {
-	SealedAt       string `json:"sealedAt"`
-	Trigger        string `json:"trigger,omitempty"`
-	UploadedAt     string `json:"uploadedAt,omitempty"`
-	PlatformRaceID string `json:"platformRaceId,omitempty"`
-	RejectedAt     string `json:"rejectedAt,omitempty"`
-	RejectedStatus int    `json:"rejectedStatus,omitempty"`
+	Owner          uploadOwner `json:"owner"`
+	SealedAt       string      `json:"sealedAt"`
+	Trigger        string      `json:"trigger,omitempty"`
+	UploadedAt     string      `json:"uploadedAt,omitempty"`
+	PlatformRaceID string      `json:"platformRaceId,omitempty"`
+	RejectedAt     string      `json:"rejectedAt,omitempty"`
+	RejectedStatus int         `json:"rejectedStatus,omitempty"`
 }
 
 // isFinalClassTrigger reports whether a summary's finalize trigger means the
@@ -85,7 +85,8 @@ type uploadState struct {
 	// mid-session). thisRun: sessionUID → ID saved during this process lifetime.
 	bootIDs  map[uint64]string
 	thisRun  map[uint64]string
-	sweeping atomic.Bool
+	sweepMu  sync.Mutex
+	bindings uploadBindings
 }
 
 // newUploadState scans the races directory once (filenames only — no JSON
@@ -107,6 +108,9 @@ func newUploadState(dir string, logger *slog.Logger) *uploadState {
 			continue
 		}
 		id := strings.TrimSuffix(name, ".json")
+		if !races.IsSafeID(id) {
+			continue
+		}
 		m := raceIDSessionSuffix.FindStringSubmatch(id)
 		if m == nil {
 			continue
@@ -149,83 +153,78 @@ func (u *uploadState) writeSidecarDurable(id string, sc *uploadSidecar) error {
 	if err != nil {
 		return err
 	}
-	path := u.sidecarPath(id)
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		return err
+	return writeSenderJSON(u.sidecarPath(id), data)
+}
+
+// The packet processor can advance to the next session before a queued final
+// write finishes. Keep one retry with this snapshot for that case and shutdown.
+// A nonempty ID means the recording committed, even on a metadata error.
+func persistSnapshot(trigger string, write func() (string, error)) (string, error) {
+	id, err := write()
+	if err != nil && id == "" && (isFinalClassTrigger(trigger) || trigger == "shutdown") {
+		return write()
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return nil
+	return id, err
 }
 
 // saveWithStableID persists the summary under this session's stable local ID:
 // repeat saves of one session overwrite one file, EXCEPT when that ID is sealed
 // (uploaded content is immutable) — then a fresh ID is minted. Every reuse
 // merges the on-disk file first so pre-restart dynamics/events/capture data
-// survive later overwrites. Returns the saved ID ("" on failure).
+// survive later overwrites. A nonempty ID with an error means the recording
+// was saved but ownership was not persisted, so it needs manual review.
 func (u *uploadState) saveWithStableID(rs *races.FileStorage, sessionUID uint64, summary *races.RaceSummary) (string, error) {
+	return u.saveOwned(rs, sessionUID, summary, u.bindings.sessionOwner(sessionUID))
+}
+
+func (u *uploadState) saveOwned(rs *races.FileStorage, sessionUID uint64, summary *races.RaceSummary, owner uploadOwner) (string, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
-	if sessionUID != 0 {
-		id := u.thisRun[sessionUID]
-		if id == "" {
-			id = u.bootIDs[sessionUID]
-		}
-		if id != "" {
-			sc, err := u.readSidecar(id)
-			if err != nil {
-				u.logger.Warn("upload sidecar unreadable — minting fresh race id", "id", id, "error", err)
+	var previous uploadOwner
+	save := rs.Save
+	id, sc := u.reusableID(sessionUID, owner)
+	if id != "" {
+		summary.ID = id
+		save = rs.SaveAdopted
+		if sc != nil {
+			previous = sc.Owner
+			// An offline restart may know only the same device token. Don't
+			// discard the account needed for a later re-pair of that user.
+			if owner.Account == "" {
+				owner.Account = previous.Account
 			}
-			if err == nil && sc == nil {
-				summary.ID = id
-				// ID를 재사용하는 모든 저장에서 기존 파일과 병합한다 — 채택 첫 저장만
-				// 병합하면 이후 재저장이 병합분(재시작 이전 dynamics)을 덮어 유실한다.
-				// 같은 실행 내 재저장에는 멱등(파일 ⊆ 메모리 → union 무변화).
-				if prev, err := rs.Load(id); err == nil {
-					races.MergeAdoptedSummary(prev, summary)
-				} else {
-					u.logger.Warn("failed to load race summary for merge", "id", id, "error", err)
+		}
+	} else {
+		if summary.ID != "" && !races.IsSafeID(summary.ID) {
+			return "", races.ErrUnsafeID
+		}
+		if summary.ID == "" || !u.availableID(summary.ID) {
+			// A second-resolution stamp can collide with a sealed file, an
+			// unindexed capture, or a sidecar left after deleting a file.
+			summary.ID = ""
+			t := time.Now()
+			for i := 0; i < 60; i++ {
+				candidate := races.DefaultSummaryID(summary, t)
+				if u.availableID(candidate) {
+					summary.ID = candidate
+					break
 				}
-			} else {
-				// sealed (or unreadable sidecar) — mint a fresh ID. The default
-				// (second-resolution) stamp could regenerate the sealed ID within the
-				// same second and overwrite frozen content, so probe until unsealed
-				// (bounded; on a broken FS fall back to Save's own minting).
-				t := time.Now()
-				for i := 0; i < 60; i++ {
-					cand := races.DefaultSummaryID(summary, t)
-					if candSC, candErr := u.readSidecar(cand); candErr == nil && candSC == nil {
-						summary.ID = cand
-						break
-					}
-					t = t.Add(time.Second)
-				}
+				t = t.Add(time.Second)
+			}
+			if summary.ID == "" {
+				return "", errors.New("no available race ID")
 			}
 		}
 	}
-
-	savedID, err := rs.Save(summary)
+	savedID, err := save(summary)
 	if err != nil {
 		return "", err
+	}
+	if owner.Device != "" && owner != previous {
+		if err := u.writeSidecarDurable(savedID, &uploadSidecar{Owner: owner}); err != nil {
+			return savedID, fmt.Errorf("write recording owner: %w", err)
+		}
 	}
 	if sessionUID != 0 {
 		u.thisRun[sessionUID] = savedID
@@ -233,12 +232,71 @@ func (u *uploadState) saveWithStableID(rs *races.FileStorage, sessionUID uint64,
 	return savedID, nil
 }
 
+// Called only under u.mu. Existing names can be reused only by the same
+// session and owner, and only before the first upload attempt.
+func (u *uploadState) reusableID(sessionUID uint64, owner uploadOwner) (string, *uploadSidecar) {
+	if sessionUID == 0 {
+		return "", nil
+	}
+	id := u.thisRun[sessionUID]
+	if id == "" {
+		id = u.bootIDs[sessionUID]
+	}
+	if id == "" {
+		return "", nil
+	}
+	sc, err := u.readSidecar(id)
+	if err != nil {
+		u.logger.Warn("upload sidecar unreadable — minting fresh race id", "id", id, "error", err)
+		return "", nil
+	}
+	if sc == nil && owner.Device == "" || sc != nil && sc.SealedAt == "" && sc.UploadedAt == "" && sc.Owner.matches(owner) {
+		return id, sc
+	}
+	return "", nil
+}
+
+func (u *uploadState) availableID(id string) bool {
+	if _, err := os.Lstat(filepath.Join(u.dir, id+".json")); !os.IsNotExist(err) {
+		return false
+	}
+	_, err := os.Lstat(u.sidecarPath(id))
+	return os.IsNotExist(err)
+}
+
 // uploadSealed loads and seals the same persisted snapshot under the save lock.
 // Callers must not supply a previously loaded request: a checkpoint may have
 // been overwritten by a final save before this lock is acquired. Network I/O
 // remains outside the lock, after the ID's content has become immutable.
 func (u *uploadState) uploadSealed(ctx context.Context, baseURL, token, id string, load func(string) (*races.RaceSummary, error)) (*uploadResult, int, error) {
+	return u.uploadFor(ctx, baseURL, token, id, load, false)
+}
+
+func (u *uploadState) uploadFor(ctx context.Context, baseURL, token, id string, load func(string) (*races.RaceSummary, error), automatic bool) (*uploadResult, int, error) {
+	ctx, release, owner, err := u.bindings.request(ctx, baseURL, token)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer release()
 	u.mu.Lock()
+	sc, err := u.readSidecar(id)
+	if err != nil {
+		u.mu.Unlock()
+		return nil, 0, fmt.Errorf("upload sidecar unreadable: %w", err)
+	}
+	if sc != nil && sc.Owner != (uploadOwner{}) {
+		if !sc.Owner.matches(owner) {
+			u.mu.Unlock()
+			return nil, 0, errUploadOwner
+		}
+	} else if automatic {
+		u.mu.Unlock()
+		return nil, 0, errUploadDeferred
+	}
+	if err := ctx.Err(); err != nil {
+		u.mu.Unlock()
+		return nil, 0, err
+	}
 	summary, err := load(id)
 	if err != nil {
 		u.mu.Unlock()
@@ -253,17 +311,24 @@ func (u *uploadState) uploadSealed(ctx context.Context, baseURL, token, id strin
 		u.mu.Unlock()
 		return nil, 0, errNoUploadableLaps
 	}
-	sc, err := u.readSidecar(id)
-	if err != nil {
-		u.mu.Unlock()
-		return nil, 0, fmt.Errorf("upload sidecar unreadable: %w", err)
-	}
 	if sc != nil && sc.UploadedAt != "" {
 		u.mu.Unlock()
 		return &uploadResult{RaceID: sc.PlatformRaceID, Duplicate: true}, 0, nil
 	}
 	if sc == nil {
-		sc = &uploadSidecar{SealedAt: time.Now().Format(time.RFC3339), Trigger: summary.Detail.FinalizeTrigger}
+		sc = &uploadSidecar{}
+	}
+	if sc.SealedAt == "" || sc.Owner.Device == "" || (sc.Owner.Account == "" && owner.Account != "") {
+		if sc.SealedAt == "" {
+			sc.SealedAt = time.Now().Format(time.RFC3339)
+			if summary.Detail != nil {
+				sc.Trigger = summary.Detail.FinalizeTrigger
+			}
+		}
+		if owner.Account == "" {
+			owner.Account = sc.Owner.Account
+		}
+		sc.Owner = owner
 		if err := u.writeSidecarDurable(id, sc); err != nil {
 			u.mu.Unlock()
 			return nil, 0, fmt.Errorf("seal write failed: %w", err)
@@ -316,10 +381,16 @@ func permanentUploadRejection(status int) bool {
 // of rejected files cannot starve older captures. Manual uploads can retry
 // these sealed IDs after the underlying rejection has been resolved.
 func (u *uploadState) sweep(ctx context.Context, baseURL, token string, load func(id string) (*races.RaceSummary, error)) {
-	if !u.sweeping.CompareAndSwap(false, true) {
+	ctx, release, owner, err := u.bindings.request(ctx, baseURL, token)
+	if err != nil {
 		return
 	}
-	defer u.sweeping.Store(false)
+	defer release()
+	u.sweepMu.Lock()
+	defer u.sweepMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
 
 	entries, err := os.ReadDir(u.dir)
 	if err != nil {
@@ -332,10 +403,13 @@ func (u *uploadState) sweep(ctx context.Context, baseURL, token string, load fun
 			continue
 		}
 		id := strings.TrimSuffix(name, ".json")
+		if !races.IsSafeID(id) {
+			continue
+		}
 		u.mu.Lock()
 		sc, scErr := u.readSidecar(id)
 		u.mu.Unlock()
-		if scErr != nil || (sc != nil && (sc.UploadedAt != "" || sc.RejectedAt != "")) {
+		if scErr != nil || sc == nil || !sc.Owner.matches(owner) || sc.UploadedAt != "" || sc.RejectedAt != "" {
 			continue
 		}
 		candidates = append(candidates, id)
@@ -374,9 +448,9 @@ func (u *uploadState) sweep(ctx context.Context, baseURL, token string, load fun
 			return
 		}
 		reqCtx, cancel := context.WithTimeout(ctx, uploadHTTPTimeout)
-		result, status, err := u.uploadSealed(reqCtx, baseURL, token, id, loadPending)
+		result, status, err := u.uploadFor(reqCtx, baseURL, token, id, loadPending, true)
 		cancel()
-		if errors.Is(err, errUploadDeferred) || errors.Is(err, errNoUploadableLaps) {
+		if errors.Is(err, errUploadOwner) || errors.Is(err, errUploadDeferred) || errors.Is(err, errNoUploadableLaps) {
 			continue
 		}
 		if errors.Is(err, errUploadSnapshot) {

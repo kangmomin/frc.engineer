@@ -207,12 +207,20 @@ describe('deriveLapCounter', () => {
     expect(result.leaderLap).toBe(3);
   });
 
+  it.each(['Q2', 'Short Q', 'Short SS', 'P1'])('uses a clock for %s even when a packet supplies a lap target', sessionType => {
+    const counter = deriveLapCounter([makeDriver({ position: 1, currentLapNum: 5 })],
+      makeSession({ sessionType, totalLaps: 4, sessionTimeLeft: 300, sessionDuration: 1200 }));
+    expect(counter.totalLaps).toBe(0);
+    expect(counter.leaderLap).toBe(5);
+    expect(counter.clock).toEqual({ seconds: 300, elapsedPct: 75 });
+  });
+
   it('clamps toGo/progressPct at the finish even if currentLapNum overshoots totalLaps', () => {
     const session = makeSession({ totalLaps: 50, trackLength: 5000 });
     const drivers = [makeDriver({ index: 0, position: 1, currentLapNum: 51, lapDistance: 0 })];
     const result = deriveLapCounter(drivers, session);
     expect(result.leaderLap).toBe(51);
-    expect(result.displayLap).toBe(51);
+    expect(result.displayLap).toBe(50);
     expect(result.toGo).toBe(0);
     expect(result.progressPct).toBe(100);
   });

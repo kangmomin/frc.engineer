@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"os"
+
+	"golang.org/x/sys/windows"
 )
 
 // Windows can reject replacement of an open destination, even with delete
@@ -44,4 +46,18 @@ type replaySnapshot struct {
 func (s *replaySnapshot) Close() error {
 	closeErr := s.File.Close()
 	return errors.Join(closeErr, os.Remove(s.File.Name()))
+}
+
+// Immutable sidecar names and committed byte ranges let the writer unlink a
+// generation while a slow client finishes reading its original file handle.
+func openReplayExtent(name string) (*os.File, error) {
+	p, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), name), nil
 }

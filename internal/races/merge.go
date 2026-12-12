@@ -176,20 +176,30 @@ func mergePrivateCapture(prev, next *RaceSummary) {
 	if prev.PrivateCapture == nil && next.PrivateCapture == nil {
 		return
 	}
-	merged := dto.RacePrivateCapture{}
-	sameRun := prev.PrivateCapture != nil && next.PrivateCapture != nil &&
-		prev.PrivateCapture.RunID != "" && prev.PrivateCapture.RunID == next.PrivateCapture.RunID
-	if prev.PrivateCapture != nil {
-		merged.RunID = prev.PrivateCapture.RunID
-		merged.Provenance = prev.PrivateCapture.Provenance
-		merged.Strategy = prev.PrivateCapture.Strategy
-	}
-	if next.PrivateCapture != nil {
-		if next.PrivateCapture.RunID != "" {
-			merged.RunID = next.PrivateCapture.RunID
+	var merged dto.RacePrivateCapture
+	left, right := prev.PrivateCapture, next.PrivateCapture
+	switch {
+	case left == nil:
+		merged = *right
+	case right == nil:
+		merged = *left
+	default:
+		merged = *left
+		sameRun := left.RunID != "" && left.RunID == right.RunID
+		if right.RunID != "" {
+			merged.RunID = right.RunID
 		}
-		merged.Provenance = mergeProvenance(merged.Provenance, next.PrivateCapture.Provenance, sameRun)
-		merged.Strategy = strategy.Merge(merged.Strategy, next.PrivateCapture.Strategy, sameRun)
+		// A fresh checkpoint contains counters for the current process only.
+		// On retry it may already include previous runs. Add those exactly once.
+		if !sameRun {
+			merged.PriorEventsSeen = left.Provenance.EventsSeen
+			merged.PriorEventsDropped = left.Provenance.EventsBufferDropped
+		}
+		current := right.Provenance
+		current.EventsSeen = merged.PriorEventsSeen + max(0, current.EventsSeen-right.PriorEventsSeen)
+		current.EventsBufferDropped = merged.PriorEventsDropped + max(0, current.EventsBufferDropped-right.PriorEventsDropped)
+		merged.Provenance = mergeProvenance(left.Provenance, current)
+		merged.Strategy = strategy.Merge(left.Strategy, right.Strategy, sameRun)
 	}
 	keys := make(map[string]dto.IncidentCaptureKey)
 	for _, capture := range []*dto.RacePrivateCapture{prev.PrivateCapture, next.PrivateCapture} {
@@ -215,7 +225,7 @@ func mergePrivateCapture(prev, next *RaceSummary) {
 	next.PrivateCapture = &merged
 }
 
-func mergeProvenance(left, right dto.RaceCaptureProvenance, sameRun bool) dto.RaceCaptureProvenance {
+func mergeProvenance(left, right dto.RaceCaptureProvenance) dto.RaceCaptureProvenance {
 	left.LapDataObserved = left.LapDataObserved || right.LapDataObserved
 	left.SessionHistoryObserved = left.SessionHistoryObserved || right.SessionHistoryObserved
 	left.CarStatusObserved = left.CarStatusObserved || right.CarStatusObserved
@@ -235,20 +245,8 @@ func mergeProvenance(left, right dto.RaceCaptureProvenance, sameRun bool) dto.Ra
 		left.TrackOutlineSourcePoints = right.TrackOutlineSourcePoints
 	}
 	left.IncidentMergeLimited = left.IncidentMergeLimited || right.IncidentMergeLimited
-	if sameRun {
-		// A process emits cumulative counters at every checkpoint. Re-adopting
-		// its previous on-disk snapshot must be idempotent.
-		if right.EventsSeen > left.EventsSeen {
-			left.EventsSeen = right.EventsSeen
-		}
-		if right.EventsBufferDropped > left.EventsBufferDropped {
-			left.EventsBufferDropped = right.EventsBufferDropped
-		}
-	} else {
-		// Separate process runs own separate rich-event buffers.
-		left.EventsSeen += right.EventsSeen
-		left.EventsBufferDropped += right.EventsBufferDropped
-	}
+	left.EventsSeen = max(left.EventsSeen, right.EventsSeen)
+	left.EventsBufferDropped = max(left.EventsBufferDropped, right.EventsBufferDropped)
 	return left
 }
 

@@ -8,12 +8,13 @@ import (
 // ResultSummary is the small result polled by Driver Pack. Rich archive data
 // has its own detail/replay endpoints and is never part of this projection.
 type ResultSummary struct {
-	ID           string         `json:"id"`
-	SavedAtLocal string         `json:"savedAtLocal"`
-	Track        TrackInfo      `json:"track"`
-	Session      SessionSummary `json:"session"`
-	Player       PlayerSummary  `json:"player"`
-	Highlights   RaceHighlights `json:"highlights"`
+	FinalizeTrigger string         `json:"finalizeTrigger,omitempty"`
+	ID              string         `json:"id"`
+	SavedAtLocal    string         `json:"savedAtLocal"`
+	Track           TrackInfo      `json:"track"`
+	Session         SessionSummary `json:"session"`
+	Player          PlayerSummary  `json:"player"`
+	Highlights      RaceHighlights `json:"highlights"`
 }
 
 func ProjectResult(summary *RaceSummary) *ResultSummary {
@@ -24,6 +25,9 @@ func ProjectResult(summary *RaceSummary) *ResultSummary {
 		ID: summary.ID, SavedAtLocal: summary.SavedAtLocal, Track: summary.Track,
 		Session: summary.Session, Player: summary.Player, Highlights: summary.Highlights,
 	}
+	if summary.Detail != nil {
+		result.FinalizeTrigger = summary.Detail.FinalizeTrigger
+	}
 	result.Player.Stints = nil
 	return result
 }
@@ -31,7 +35,7 @@ func ProjectResult(summary *RaceSummary) *ResultSummary {
 // LoadResult decodes only result fields and caches the latest file generation.
 // Repeated polling after a restart must not repeatedly parse a full race replay.
 func (s *FileStorage) LoadResult(id string) (*ResultSummary, error) {
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return nil, ErrUnsafeID
 	}
 	s.mu.Lock()
@@ -45,14 +49,26 @@ func (s *FileStorage) LoadResult(id string) (*ResultSummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.result != nil && s.resultID == id && s.resultInfo != nil && os.SameFile(info, s.resultInfo) &&
-		info.Size() == s.resultInfo.Size() && info.ModTime().Equal(s.resultInfo.ModTime()) {
+	if s.result != nil && s.resultID == id && sameGeneration(info, s.resultInfo) {
 		copyResult := *s.result
 		return &copyResult, nil
 	}
-	var result ResultSummary
-	if err := json.NewDecoder(f).Decode(&result); err != nil {
+	var record struct {
+		ResultSummary
+		Detail *struct {
+			Trigger string `json:"finalizeTrigger"`
+		} `json:"detail"`
+	}
+	data, err := s.projectedJSON(id, f, info)
+	if err != nil {
 		return nil, err
+	}
+	if err := json.Unmarshal(data, &record); err != nil {
+		return nil, err
+	}
+	result := record.ResultSummary
+	if record.Detail != nil {
+		result.FinalizeTrigger = record.Detail.Trigger
 	}
 	if result.ID == "" {
 		result.ID = id

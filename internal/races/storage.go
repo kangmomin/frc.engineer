@@ -41,12 +41,14 @@ type ReplayStreamFrame struct {
 
 // FileStorage stores race summaries as JSON files.
 type FileStorage struct {
-	baseDir    string
-	logger     *slog.Logger
-	mu         sync.RWMutex
-	resultID   string
-	resultInfo os.FileInfo
-	result     *ResultSummary
+	baseDir      string
+	logger       *slog.Logger
+	mu           sync.RWMutex
+	resultID     string
+	resultInfo   os.FileInfo
+	result       *ResultSummary
+	projectionMu sync.Mutex
+	projections  map[string]projectionEntry
 }
 
 var safeIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -79,6 +81,10 @@ func DefaultSummaryID(summary *RaceSummary, t time.Time) string {
 
 // Save persists one race summary using an atomic temp-file rename.
 func (s *FileStorage) Save(summary *RaceSummary) (string, error) {
+	return s.save(summary, false)
+}
+
+func (s *FileStorage) save(summary *RaceSummary, adopt bool) (string, error) {
 	if summary == nil {
 		return "", fmt.Errorf("summary is nil")
 	}
@@ -90,7 +96,7 @@ func (s *FileStorage) Save(summary *RaceSummary) (string, error) {
 	if id == "" {
 		id = DefaultSummaryID(summary, time.Now())
 	}
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return "", ErrUnsafeID
 	}
 
@@ -106,28 +112,76 @@ func (s *FileStorage) Save(summary *RaceSummary) (string, error) {
 	}
 
 	path := s.filePath(id)
-	data, err := json.MarshalIndent(summary, "", "  ")
+	old, err := s.readIndex(id)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	var run string
+	if summary.PrivateCapture != nil {
+		run = summary.PrivateCapture.RunID
+	}
+	var prior *replayIndex
+	if adopt && err == nil {
+		prior, err = s.adopt(id, old, summary, run)
+		if err != nil {
+			return "", fmt.Errorf("adopt previous checkpoint: %w", err)
+		}
+	}
+	index, err := s.writeReplay(id, prior, summary.Replay, run)
 	if err != nil {
-		return "", fmt.Errorf("marshal summary: %w", err)
+		return "", fmt.Errorf("write replay: %w", err)
 	}
-
-	tmpPath := path + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0o644); err != nil {
-		return "", fmt.Errorf("write temp summary: %w", err)
+	record := archiveDocument{Index: index, RaceSummary: *summary}
+	record.Replay = nil
+	data, err := json.Marshal(record)
+	if err == nil {
+		err = commitArchive(path, data)
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return "", fmt.Errorf("rename temp summary: %w", err)
+	if err != nil {
+		if prior == nil {
+			s.removeReplay(id, index)
+		}
+		return "", fmt.Errorf("commit summary: %w", err)
+	}
+	if prior == nil {
+		s.removeReplay(id, old)
 	}
 	if s.resultID == id {
 		s.result = nil
 	}
-	_ = s.writeListMeta(buildRaceListItem(summary, int64(len(data))))
+	delete(s.projections, id)
+	item := buildRaceListItem(summary, int64(len(data)))
+	if index != nil {
+		item.FrameCount = index.Count
+		item.HasReplay = index.Count > 0
+		item.FileSizeBytes += index.Bytes
+	}
+	if info, err := os.Stat(path); err == nil {
+		_ = s.writeListMeta(item, info)
+	}
 
 	if s.logger != nil {
 		s.logger.Info("race summary saved", "id", id, "path", path)
 	}
 	return id, nil
+}
+
+func commitArchive(path string, data []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // List returns a lightweight summary list sorted by newest first.
@@ -149,7 +203,7 @@ func (s *FileStorage) List() ([]RaceListItem, error) {
 			continue
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
-		if !isSafeID(id) {
+		if !IsSafeID(id) {
 			continue
 		}
 
@@ -158,19 +212,15 @@ func (s *FileStorage) List() ([]RaceListItem, error) {
 			continue
 		}
 
-		item, err := s.readListMeta(id)
-		if err != nil {
-			item, err = scanRaceListItem(filepath.Join(s.baseDir, entry.Name()), id, info.Size())
+		item, fresh := s.readListMeta(id, info)
+		if !fresh {
+			item, err = scanRaceListItem(s.filePath(id), id, info.Size(), item.FrameCount)
 			if err != nil {
 				continue
 			}
-			_ = s.writeListMeta(item)
+			_ = s.writeListMeta(item, info)
 		}
-		item.FileSizeBytes = info.Size()
 		item.DataStorageMode = rtconfig.NormalizeDataStorageMode(item.DataStorageMode)
-		if item.ID == "" {
-			item.ID = id
-		}
 		items = append(items, item)
 	}
 
@@ -182,20 +232,24 @@ func (s *FileStorage) List() ([]RaceListItem, error) {
 
 // Load reads a specific race summary by ID.
 func (s *FileStorage) Load(id string) (*RaceSummary, error) {
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return nil, ErrUnsafeID
 	}
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	data, err := os.ReadFile(s.filePath(id))
+	return s.load(id)
+}
+
+func (s *FileStorage) load(id string) (*RaceSummary, error) {
+	r, err := s.openArchive(context.Background(), id, false)
 	if err != nil {
 		return nil, err
 	}
-
+	defer r.Close()
 	var summary RaceSummary
-	if err := json.Unmarshal(data, &summary); err != nil {
+	if err := json.NewDecoder(r).Decode(&summary); err != nil {
 		return nil, fmt.Errorf("unmarshal race summary: %w", err)
 	}
 	if summary.ID == "" {
@@ -207,15 +261,24 @@ func (s *FileStorage) Load(id string) (*RaceSummary, error) {
 
 // Delete removes a specific race summary by ID.
 func (s *FileStorage) Delete(id string) error {
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return ErrUnsafeID
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	index, err := s.readIndex(id)
+	if err != nil && os.IsNotExist(err) {
+		return err
+	}
 	if err := os.Remove(s.filePath(id)); err != nil {
 		return err
+	}
+	s.removeReplay(id, index)
+	delete(s.projections, id)
+	if s.resultID == id {
+		s.result = nil
 	}
 	if err := os.Remove(s.metaPath(id)); err != nil && !os.IsNotExist(err) {
 		return err
@@ -225,14 +288,13 @@ func (s *FileStorage) Delete(id string) error {
 
 // CopyRawJSON streams a race summary file without decoding/re-encoding huge replay payloads.
 func (s *FileStorage) CopyRawJSON(id string, w io.Writer) error {
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return ErrUnsafeID
 	}
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	f, err := os.Open(s.filePath(id))
+	f, err := s.openArchive(context.Background(), id, false)
+	s.mu.RUnlock()
 	if err != nil {
 		return err
 	}
@@ -256,14 +318,14 @@ func (s *FileStorage) WalkReplayContext(ctx context.Context, id string, onMeta f
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !isSafeID(id) {
+	if !IsSafeID(id) {
 		return ErrUnsafeID
 	}
 
 	s.mu.RLock()
 	// Retain the original file snapshot (a temporary copy on Windows).
 	// Never keep the storage lock while callbacks wait for a replay client.
-	f, err := openReplayFileContext(ctx, s.filePath(id))
+	f, err := s.openArchive(ctx, id, true)
 	s.mu.RUnlock()
 	if err != nil {
 		return err
@@ -416,10 +478,14 @@ func (s *FileStorage) WalkReplayContext(ctx context.Context, id string, onMeta f
 // First line: {"type":"meta",...}
 // Following lines: {"type":"frame","frame":{...}}
 func (s *FileStorage) StreamReplayNDJSON(id string, w io.Writer) error {
+	return s.StreamReplayNDJSONContext(context.Background(), id, w)
+}
+
+func (s *FileStorage) StreamReplayNDJSONContext(ctx context.Context, id string, w io.Writer) error {
 	enc := json.NewEncoder(w)
 
-	return s.WalkReplay(
-		id,
+	return s.WalkReplayContext(
+		ctx, id,
 		func(meta ReplayStreamMeta) error {
 			if err := enc.Encode(meta); err != nil {
 				return err
@@ -451,41 +517,64 @@ func (s *FileStorage) metaPath(id string) string {
 
 // currentRaceMetaVersion is bumped whenever a RaceListItem field is added so
 // that sidecars written by older builds are detected as stale and rescanned.
-const currentRaceMetaVersion = 1
+const currentRaceMetaVersion = 2
 
 // raceListMeta is the on-disk sidecar envelope. MetaVersion lives only here,
 // never on the API-facing RaceListItem, so /api/races stays unpolluted.
 type raceListMeta struct {
 	RaceListItem
-	MetaVersion int `json:"metaVersion"`
+	MetaVersion     int   `json:"metaVersion"`
+	SourceSize      int64 `json:"sourceSize"`
+	SourceModTimeNS int64 `json:"sourceModTimeNs"`
 }
 
-func (s *FileStorage) readListMeta(id string) (RaceListItem, error) {
-	data, err := os.ReadFile(s.metaPath(id))
-	if err != nil {
-		return RaceListItem{}, err
-	}
-
+// A metadata sidecar is a cache. A failed metadata update after a successful
+// save must not permanently hide a newer result. Before v2, only reuse the
+// frame count of a matching, unmodified single-file archive. Refresh all
+// race fields (including best lap, result status and trigger) from the header.
+func (s *FileStorage) readListMeta(id string, info os.FileInfo) (RaceListItem, bool) {
+	path := s.metaPath(id)
+	data, err := os.ReadFile(path)
 	var meta raceListMeta
-	if err := json.Unmarshal(data, &meta); err != nil {
-		return RaceListItem{}, err
+	if err != nil || json.Unmarshal(data, &meta) != nil || meta.ID != id {
+		return RaceListItem{}, false
 	}
-	if meta.MetaVersion != currentRaceMetaVersion {
-		// Stale sidecar (e.g. missing BestLapMS): force a rescan in List().
-		return RaceListItem{}, fmt.Errorf("stale race meta version %d", meta.MetaVersion)
+	if meta.MetaVersion == currentRaceMetaVersion && meta.SourceSize == info.Size() &&
+		meta.SourceModTimeNS == info.ModTime().UnixNano() {
+		return meta.RaceListItem, true
 	}
-	return meta.RaceListItem, nil
+	if meta.MetaVersion < currentRaceMetaVersion && meta.FileSizeBytes == info.Size() && meta.HasReplay && meta.FrameCount > 0 {
+		if cached, err := os.Stat(path); err == nil && !cached.ModTime().Before(info.ModTime()) {
+			return RaceListItem{FrameCount: meta.FrameCount}, false
+		}
+	}
+	return RaceListItem{}, false
 }
 
-func (s *FileStorage) writeListMeta(item RaceListItem) error {
-	if !isSafeID(item.ID) {
+func (s *FileStorage) writeListMeta(item RaceListItem, info os.FileInfo) error {
+	if !IsSafeID(item.ID) {
 		return ErrUnsafeID
 	}
-	data, err := json.Marshal(raceListMeta{RaceListItem: item, MetaVersion: currentRaceMetaVersion})
+	data, err := json.Marshal(raceListMeta{
+		RaceListItem: item, MetaVersion: currentRaceMetaVersion,
+		SourceSize: info.Size(), SourceModTimeNS: info.ModTime().UnixNano(),
+	})
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.metaPath(item.ID), data, 0o644)
+	// Multiple List readers may populate a missing cache concurrently.
+	f, err := os.CreateTemp(s.baseDir, ".race-meta-*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), s.metaPath(item.ID))
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }
 
 func buildRaceListItem(summary *RaceSummary, fileSize int64) RaceListItem {
@@ -496,7 +585,13 @@ func buildRaceListItem(summary *RaceSummary, fileSize int64) RaceListItem {
 	if summary.Replay != nil {
 		frameCount = len(summary.Replay.Frames)
 	}
+	var trigger string
+	if summary.Detail != nil {
+		trigger = summary.Detail.FinalizeTrigger
+	}
 	return RaceListItem{
+		ResultStatus:    summary.Player.ResultStatus,
+		FinalizeTrigger: trigger,
 		ID:              summary.ID,
 		SavedAtLocal:    summary.SavedAtLocal,
 		TrackName:       summary.Track.TrackName,
@@ -511,7 +606,7 @@ func buildRaceListItem(summary *RaceSummary, fileSize int64) RaceListItem {
 	}
 }
 
-func scanRaceListItem(path, fallbackID string, fileSize int64) (RaceListItem, error) {
+func scanRaceListItem(path, fallbackID string, fileSize int64, knownFrames int) (RaceListItem, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return RaceListItem{}, err
@@ -533,6 +628,7 @@ func scanRaceListItem(path, fallbackID string, fileSize int64) (RaceListItem, er
 		FileSizeBytes: fileSize,
 	}
 
+	var skipped json.RawMessage
 	for dec.More() {
 		keyTok, err := dec.Token()
 		if err != nil {
@@ -577,6 +673,7 @@ func scanRaceListItem(path, fallbackID string, fileSize int64) (RaceListItem, er
 				Name          string `json:"name"`
 				FinalPosition int    `json:"finalPosition"`
 				BestLapMS     uint32 `json:"bestLapMs"`
+				ResultStatus  int    `json:"resultStatus"`
 			}
 			if err := dec.Decode(&player); err != nil {
 				return RaceListItem{}, err
@@ -584,7 +681,33 @@ func scanRaceListItem(path, fallbackID string, fileSize int64) (RaceListItem, er
 			item.PlayerName = player.Name
 			item.FinalPosition = player.FinalPosition
 			item.BestLapMS = player.BestLapMS
+			item.ResultStatus = player.ResultStatus
+		case "detail":
+			var detail struct {
+				Trigger string `json:"finalizeTrigger"`
+			}
+			if err := dec.Decode(&detail); err != nil {
+				return RaceListItem{}, err
+			}
+			item.FinalizeTrigger = detail.Trigger
+		case "replayIndex":
+			var index replayIndex
+			if err := dec.Decode(&index); err != nil {
+				return RaceListItem{}, err
+			}
+			item.FrameCount = index.Count
+			item.HasReplay = index.Count > 0
+			item.FileSizeBytes += index.Bytes
 		case "replay":
+			if knownFrames > 0 && item.ID == fallbackID && item.TrackName != "" && item.SessionType != "" {
+				// Legacy writers place all list fields before replay. Leave
+				// frame validation to the stream reader.
+				if tok, err := dec.Token(); err == nil && tok == json.Delim('{') {
+					item.HasReplay, item.FrameCount = true, knownFrames
+					return item, nil
+				}
+				return RaceListItem{}, fmt.Errorf("invalid cached replay")
+			}
 			hasReplay, frameCount, err := scanReplayMeta(dec)
 			if err != nil {
 				return RaceListItem{}, err
@@ -592,20 +715,18 @@ func scanRaceListItem(path, fallbackID string, fileSize int64) (RaceListItem, er
 			item.HasReplay = hasReplay
 			item.FrameCount = frameCount
 		default:
-			if err := skipJSONValue(dec); err != nil {
+			if err := dec.Decode(&skipped); err != nil {
 				return RaceListItem{}, err
 			}
 		}
 	}
 
-	if _, err := dec.Token(); err != nil {
-		return RaceListItem{}, err
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return RaceListItem{}, fmt.Errorf("invalid race summary end")
 	}
-
+	// The filename is the lookup key, even when a file was renamed.
+	item.ID = fallbackID
 	item.DataStorageMode = rtconfig.NormalizeDataStorageMode(item.DataStorageMode)
-	if item.ID == "" {
-		item.ID = fallbackID
-	}
 	return item, nil
 }
 
@@ -680,9 +801,11 @@ func countJSONArrayValues(dec *json.Decoder) (int, error) {
 	}
 
 	count := 0
+	// Reuse one frame buffer instead of allocating an interface per token.
+	var frame json.RawMessage
 	for dec.More() {
 		count++
-		if err := skipJSONValue(dec); err != nil {
+		if err := dec.Decode(&frame); err != nil {
 			return 0, err
 		}
 	}
@@ -732,7 +855,8 @@ func skipTokenValue(dec *json.Decoder, tok json.Token) error {
 	}
 }
 
-func isSafeID(id string) bool {
+// IsSafeID reports whether id can name a race summary and its companion files.
+func IsSafeID(id string) bool {
 	if id == "" || len(id) > 256 {
 		return false
 	}

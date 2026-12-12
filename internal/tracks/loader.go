@@ -42,6 +42,12 @@ type TrackStore struct {
 func NewTrackStore(dataDir string) *TrackStore {
 	ts := &TrackStore{tracks: make(map[int8]*TrackMapData), dataDir: dataDir}
 
+	// A new install has no recorded laps. Avoid probing every alias until
+	// the directory exists. The recorder later adds circuits via LoadSingle.
+	if _, err := os.Stat(dataDir); os.IsNotExist(err) {
+		slog.Info("track store initialized", "loaded", 0)
+		return ts
+	}
 	for _, desc := range trackDescriptors {
 		id := desc.id
 		patterns := make([]string, 0, 8)
@@ -54,19 +60,17 @@ func NewTrackStore(dataDir string) *TrackStore {
 			)
 		}
 
-		var loaded bool
 		for _, path := range patterns {
 			data, err := loadCSV(path)
 			if err != nil {
+				if !os.IsNotExist(err) {
+					slog.Warn("failed to load track file", "id", id, "path", path, "error", err)
+				}
 				continue
 			}
 			ts.tracks[id] = data
 			slog.Info("loaded track", "id", id, "name", desc.displayName, "points", len(data.Points))
-			loaded = true
 			break
-		}
-		if !loaded {
-			slog.Warn("track file not found", "id", id, "name", desc.displayName)
 		}
 	}
 
@@ -323,7 +327,8 @@ func loadCSV(path string) (*TrackMapData, error) {
 		posX, err2 := strconv.ParseFloat(strings.TrimSpace(record[2]), 32)
 		drs, err3 := strconv.Atoi(strings.TrimSpace(record[4]))
 		sector, err4 := strconv.Atoi(strings.TrimSpace(record[5]))
-		if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
+		if err1 != nil || err2 != nil || err3 != nil || err4 != nil ||
+			math.IsNaN(posX) || math.IsInf(posX, 0) || math.IsNaN(posZ) || math.IsInf(posZ, 0) {
 			continue
 		}
 
