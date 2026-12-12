@@ -1,6 +1,6 @@
 module frc.engineer
 
-go 1.26.10
+go 1.26.12
 
 require (
 	frc.pitwall.parser/telemetry-go v0.0.0-20260414033605-9ce9091d20ce
